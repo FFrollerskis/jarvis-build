@@ -45,7 +45,7 @@ const REGISTER_SCHEMAS: Readonly<Record<string, string>> = {
 };
 
 export interface MatrixGap {
-  /** Valgfri peker: en retrieval-inngang (`memory:MemoryExporter`), en cache-rad (`fil::symbol`) eller en fil (`config/security/log-sink-baseline.json`). */
+  /** Valgfri peker: en retrieval-inngang (`memory:MemoryJsonExporter`), en cache-rad (`fil::symbol`) eller en fil (`config/security/log-sink-baseline.json`). */
   ref?: string;
   text: string;
   followup?: string;

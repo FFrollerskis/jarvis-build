@@ -15,7 +15,7 @@ og kunnskapssynken i workeren (`knowledge-sync-runner`) hoppes over med bremsen 
 
 | Del | Kapabilitet | Status | Merknad |
 |---|---|---|---|
-| Register | `config/security/kill-switch-routes.json`: HVER skrive-rute (POST/PUT/PATCH/DELETE) og HVER planlagt kjøring i api-prosessen og i worker-containeren med nøyaktig én klasse | WIRED | 149 ruter, 57 jobber; leses og valideres ved oppstart (ugyldig/manglende fil stopper oppstarten: `kill_switch_register_invalid`) |
+| Register | `config/security/kill-switch-routes.json`: HVER skrive-rute (POST/PUT/PATCH/DELETE) og HVER planlagt kjøring i api-prosessen og i worker-containeren med nøyaktig én klasse | WIRED | 150 ruter, 56 jobber; leses og valideres ved oppstart (ugyldig/manglende fil stopper oppstarten: `kill_switch_register_invalid`) |
 | Rutebrems | `effect`-ruter avvises med 503 FØR noe skrives eller køes; `config`-ruter virker og bærer `kill_switch` i svaret; `stop`-ruter virker alltid | WIRED | `apps/api/src/kill-switch-brake.ts`, krokene i `apps/api/src/server.ts` (`resolveFromGrant` og dev-ruten `/worker/tick`) |
 | Fail closed | bryteren kan ikke leses (feil, ugyldig svar, intet svar innen fristen på 3 sekunder) eller er ikke koblet inn: `effect` nektes (`kill_switch_unreadable`), planlagte `effect`-kjøringer hoppes over | WIRED | tvil er alltid `effect`; en skrive-rute som mangler i registeret behandles som `effect`. Fristen (`BRAKE_READ_TIMEOUT_MS`) er en fast konstant uten miljøvariabel. Avslaget kommer etter lesefristen (3 s) pluss høyst revisjonsfristen (`BRAKE_AUDIT_DEADLINE_MS`, 2 s; også en fast konstant uten miljøvariabel), altså høyst ca. 5 s, uansett om poolen er mettet (`SECFIX4b`): revisjonsraden for avslaget er best-effort og kan utebli (logglinjen `effect_route_audit_deadline_missed`; skrivingen går videre i bakgrunnen og raden kan komme sent); fail closed gjelder uansett (ingen bivirkning, 503). En planlagt kjøring venter høyst lesefristen på lesingen |
 | Planlagte kjøringer i api-prosessen og worker-containeren | `effect`-kjøringene hoppes over med logglinjen `sweep_skipped_kill_switch` | WIRED | `underBrake` (og `underBrakeDaily` for de daglige jobbene) i `apps/api/src/main.ts`, `apps/api/src/comms-wiring.ts` (svar-sveipet), `executiveDrainTick` i `apps/api/src/kill-switch-brake.ts` (dreneringen, startet fra `main.ts` og fra `worker-main.ts`) og `shouldRun` på kunnskapssynken (`worker-main.ts`) |
@@ -66,11 +66,12 @@ Registeret er fasit (`config/security/kill-switch-routes.json`, `why` per rute).
 De seks familieutvidende rutene avvises i den GENERELLE rutekroken (etter at grantet er verifisert, FØR trinn-opp-kravet og domenelogikken i håndtereren): en autentisert sesjon uten steg-opp får derfor 503 med bremsen på og 403 `step_up_required` med bremsen av (samme avveining som for en ikke-eier, se §7).
 Det som REDUSERER tilgang virker alltid med bremsen på (`stop`, §3.3): tilbakekalle deling og delegering, trekke tilbake eller avslå en invitasjon, fjerne et medlem, forlate kretsen.
 
-### 3.2 `config` (21): virker, svaret bærer `kill_switch`
+### 3.2 `config` (22): virker, svaret bærer `kill_switch`
 
 `/owner/business-tenants`, `/owner/identity-links`, `/owner/identity-profile/write` (WP-JX6a: eieren lagrer eller ruller tilbake identitetsprofilen; finnes kun med `JARVIS_IDENTITY_PROFILE=on`), `/incidents/create`, `/incidents/evidence/add`, `/incidents/diagnosis/create`, `/vision/cameras/register`, `/vision/cameras/update`, `/vision/retention/set`,
 `/situations/signals/subscriptions/subscribe`, `/situations/signals/subscriptions/set-enabled`, `/situations/signals/quiet-bypass`, `/situations/signals/feedback`, `/situations/signals/rule-tuning/reset`,
-`/tool-ledger/resolve`, `/personal/health/ingest`, `/personal/family/list/create`, `/personal/family/list/item/add`, `/personal/family/list/item/done`, `/personal/family/event/create`, `/empire/tier`.
+`/tool-ledger/resolve`, `/personal/health/ingest`, `/personal/family/list/create`, `/personal/family/list/item/add`, `/personal/family/list/item/done`, `/personal/family/event/create`, `/empire/tier`,
+`/owner/experience-ledger/correct` (WP-CI1b: eierens «dette stemmer ikke» om én erfaring; én referanse-hendelse i Jarvis' egen database og ingen ekstern virkning; prosjektoren som viser rettelsen i registeret står fortsatt under bremsen; finnes kun med `JARVIS_CI_EXPERIENCE=true`).
 
 **Flere handlinger på én sti.** To av disse rutene har handlinger som bare delvis er rene konfig: `/owner/identity-links` (`preview`, `revoke` og `list` virker under bremsen; `link` kobler en ekstern identitet til en person og AVVISES) og
 `/owner/business-tenants` (`preview` virker; `provision` oppretter en ny tenant og AVVISES). Håndtereren kaller `brakeExpandingAction` (`apps/api/src/kill-switch-brake.ts`) ETTER autentisering, eier og steg-opp og FØR bekreftelsen og FØR noe skrives:
@@ -114,7 +115,7 @@ Telefoni (WP-JX5a, DORMANT bak `JARVIS_TELEPHONY`, kun falsk leverandør): `/web
 `/personal/finance/read`, `/personal/family/topology`, `/personal/family/circle`, `/personal/family/invitations`, `/personal/family/shares`, `/personal/family/shared/read`, `/personal/family/delegations`,
 `/personal/family/lists`, `/personal/family/list/items`, `/personal/family/events`, `/personal/dav/collections`, `/voice/session/validate`, `/owner/experience-ledger`, `/owner/identity-profile`, `/owner/knowledge-gaps`.
 
-## 4. Planlagte kjøringer i api-prosessen og worker-containeren (57)
+## 4. Planlagte kjøringer i api-prosessen og worker-containeren (56)
 
 Hver jobb har en `file` i registeret: `apps/api/src/main.ts` (og modulene den kobler) for api-prosessen, `apps/api/src/worker-main.ts` for worker-containeren. En `effect`-kjøring går via `underBrake(killSwitch, "<jobb>", ...)` (i `worker-main.ts` via `executiveDrainTick(killSwitch, ...)` for dreneringen og `shouldRun: () => underBrake(killSwitch, "knowledge-sync-runner", ...)` for kunnskapssynken):
 bremsen leses ved HVER kjøring; PÅ eller ulesbar = kjøringen hoppes over (ingen leverandørkall, ingen skriving), kallet fullfører normalt og én logglinje navngir jobben:
@@ -128,7 +129,7 @@ bremsen leses ved HVER kjøring; PÅ eller ulesbar = kjøringen hoppes over (ing
 | `config` (12) | `finance-spend-integrity-sweep`, `business-open-loop-sweep`, `business-scoring-recalc`, `growth-action-recommendation-sweep`, `evolution-outcome-ledger-sweep`, `memory-resensitize-sweep`, `memory-profile-sweep`, `tool-ledger-reconcile`, `chat-job-delivery-sweep`, `incident-producers`, `diagnostic-index-projector` (WP-DX3a), `connections-event-queue` |
 | `stop` (11) | `location-retention-sweep`, `health-retention-sweep`, `vision-retention-sweep`, `vision-maintenance-sweep`, `operational-retention-sweep`, `policy-decision-retention-sweep`, `vision-light-maintenance`, `comms-retention-sweep`, `telephony-sweep`, `experience-ledger-retention` (WP-CI1a: sletter utløpte rader), `knowledge-gap-sweep` (WP-JX7a: utløper og sletter gamle kunnskapshull) |
 | `exempt` (7) | `uptime-heartbeat`, `worker-registry-heartbeat`, `recovery-sweep`, `security-events-outbox`, `claude-budget-alerts`, `worker-watchdog-tick`, `worker-watchdog-heartbeat` (stillhet er alarmen, så de må fortsette) |
-| `read` (1) | `device-registry-refresh` |
+| `read` (0) | ingen (den tomme enhetsregister-oppfriskningen ble fjernet i WP-WIRE1a) |
 
 **Bevisst valg: retensjonsjobbene kjører under bremsen.** De elleve `stop`-jobbene (retensjon og vedlikehold) fortsetter med bremsen på. Å slette utløpte data er ikke en utadrettet effekt (ingenting sendes, ingenting kjøpes, ingen tredjepart berøres), og sletting reduserer risiko. Eieren kan reversere valget for en enkelt jobb (flytte den til `effect`); det er et eget valg, ikke gjort her.
 Jobber der klassen alene kan villede, med det som faktisk skjer:

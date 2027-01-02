@@ -422,7 +422,7 @@
   // Den LUKKEDE endepunkt-allowlisten (speiler OWNER_UI_ENDPOINTS i serverens kontrakt; låst av test) og kontrakts-vask av katalogen. Alt katalogen sier som ikke består vasken, vises IKKE (og meldes).
   // ---------------------------------------------------------------------------------------------------------------------------------------------------------
   const CATALOG_ENDPOINT = "/owner/surfaces";
-  const ENDPOINT_ALLOWLIST = new Set(["/situations/signals/subscriptions/list", "/situations/signals/status", "/situations/signals/log", "/situations/signals/assessments", "/situations/signals/simulate", "/situations/signals/rule-tuning", "/situations/signals/subscriptions/subscribe", "/situations/signals/subscriptions/set-enabled", "/situations/signals/subscriptions/remove", "/situations/signals/quiet-bypass", "/situations/signals/feedback", "/situations/signals/rule-tuning/reset", "/vision/cameras/list", "/vision/status", "/vision/last-seen", "/vision/inventory", "/vision/retention/get", "/vision/cameras/register", "/vision/cameras/update", "/vision/cameras/remove", "/vision/capture/request", "/vision/retention/set", "/tool-ledger/queue", "/tool-ledger/resolve"]);
+  const ENDPOINT_ALLOWLIST = new Set(["/situations/signals/subscriptions/list", "/situations/signals/status", "/situations/signals/log", "/situations/signals/assessments", "/situations/signals/simulate", "/situations/signals/rule-tuning", "/situations/signals/subscriptions/subscribe", "/situations/signals/subscriptions/set-enabled", "/situations/signals/subscriptions/remove", "/situations/signals/quiet-bypass", "/situations/signals/feedback", "/situations/signals/rule-tuning/reset", "/vision/cameras/list", "/vision/status", "/vision/last-seen", "/vision/inventory", "/vision/retention/get", "/vision/cameras/register", "/vision/cameras/update", "/vision/cameras/remove", "/vision/capture/request", "/vision/retention/set", "/tool-ledger/queue", "/tool-ledger/resolve", "/owner/experience-ledger", "/owner/experience-ledger/correct", "/owner/experience-ledger/forget"]);
   function isAllowedEndpoint(path) { return typeof path === "string" && (path === CATALOG_ENDPOINT || ENDPOINT_ALLOWLIST.has(path)); }
 
   function isPlainObject(value) { return value !== null && typeof value === "object" && !Array.isArray(value); }
@@ -470,6 +470,7 @@
       for (const c of raw.columns) if (isPlainObject(c) && isText(c.key, 64)) result.columns.push({ key: c.key, label_no: textOr(c.label_no, c.key), kind: ["text", "bool", "time", "code"].indexOf(c.kind) !== -1 ? c.kind : "text" });
     }
     if (isPlainObject(raw) && raw.single_row === true) result.single_row = true;
+    if (isPlainObject(raw) && raw.nested === true) result.nested = true;
     if (isPlainObject(raw) && isText(raw.count_path, 120)) result.count_path = raw.count_path;
     return result;
   }
@@ -544,6 +545,8 @@
     // Utelatt eller ukjent = «bremsen stopper den ikke» (dialogen advarer om nettopp det).
     if (raw.under_lockdown === "refused") action.under_lockdown = "refused";
     if (typeof raw.unknown_hint_no === "string" && raw.unknown_hint_no.length <= 300) action.unknown_hint_no = raw.unknown_hint_no;
+    // Kun lesehandlinger: omlasting bruker da eierens sist innsendte verdier (se reloadValues).
+    if (raw.keep_values_on_reload === true && action.mode === "read") action.keep_values_on_reload = true;
     action.confirm_details = cleanConfirmDetails(raw.confirm_details);
     return action;
   }
@@ -861,13 +864,17 @@
     if (typeof value === "object") return shown(jsonText(value), CLIP_CELL);
     return shown(value, CLIP_CELL);
   }
-  function detailNode(value) {
+  // `depth` > 0: objekter og lister av objekter vises selv som felt (begrenset dybde) i stedet for avkortet JSON. Alt er tekstnoder.
+  function detailNode(value, depth) {
+    const nested = depth || 0;
+    const isTree = (v) => nested > 0 && (isPlainObject(v) || (Array.isArray(v) && v.some(isPlainObject)));
     if (isPlainObject(value)) {
       const dl = el("dl", { class: "facts" });
       const keys = Object.keys(value);
       for (const key of keys.slice(0, 60)) {
         dl.appendChild(el("dt", { text: shown(key, 60) }));
         const v = value[key];
+        if (isTree(v)) { dl.appendChild(el("dd", null, [detailNode(v, nested - 1)])); continue; }
         dl.appendChild(el("dd", { text: v === null || v === undefined ? "–" : typeof v === "object" ? shown(jsonText(v), CLIP_DETAIL) : shown(v, CLIP_DETAIL) }));
       }
       if (keys.length > 60) dl.appendChild(el("dd", { text: "… " + (keys.length - 60) + " flere felt ikke vist" }));
@@ -875,7 +882,7 @@
     }
     if (Array.isArray(value)) {
       const ul = el("ul", { class: "facts" });
-      for (const item of value.slice(0, 60)) ul.appendChild(el("li", { text: typeof item === "object" ? shown(jsonText(item), CLIP_DETAIL) : shown(item, CLIP_DETAIL) }));
+      for (const item of value.slice(0, 60)) ul.appendChild(isTree(item) ? el("li", null, [detailNode(item, nested - 1)]) : el("li", { text: typeof item === "object" ? shown(jsonText(item), CLIP_DETAIL) : shown(item, CLIP_DETAIL) }));
       return ul;
     }
     return el("p", { class: "form-msg", text: value === undefined ? "Ingen data i svaret." : shown(value, CLIP_DETAIL) });
@@ -953,7 +960,9 @@
           registerControl(b, button, action.id);
           const context = { row, rowKey, rowId, source: action, expected };
           button.addEventListener("click", () => {
-            if (binding.form) openRowForm(surface, b, values, context);
+            // En radbundet LESEhandling (detaljer) vises rett under kildetabellen, uten bekreftelse.
+            if (b.mode === "read") void loadRead(surface, b, values);
+            else if (binding.form) openRowForm(surface, b, values, context);
             else void runWrite(surface, b, values, button, context);
           });
           cell.appendChild(button);
@@ -975,7 +984,7 @@
     if (action.result.view === "table" && Array.isArray(value)) {
       node = value.length === 0 ? el("p", { class: "empty", text: action.result.empty_no }) : tableNode(surface, action, value);
     } else {
-      node = detailNode(value);
+      node = detailNode(value, action.result.nested ? 2 : 0);
     }
     area.appendChild(untrusted ? el("div", { class: "quoted" }, [node]) : node);
     const total = action.result.count_path ? getPath(body, action.result.count_path) : undefined;
@@ -1092,15 +1101,21 @@
     }
     return false;
   }
+  // Verdiene en omlasting bruker: eierens sist innsendte der handlingen ber om å beholde dem (f.eks. blading; lagret på resultatfeltet, så et nytt panel starter på nytt), ellers feltenes standardverdier.
+  function reloadValues(action) {
+    const area = resultAreas[action.id];
+    if (area && area.keptValues !== undefined) return area.keptValues;
+    const values = Object.create(null);
+    for (const f of action.fields) if (f.default !== undefined) values[f.name] = f.default;
+    return values;
+  }
   function autoLoad(surface) {
     for (const section of surface.sections) {
       for (const id of section.auto_load) {
         const action = actionById(surface, id);
         if (action === null || action.mode !== "read") continue;
         if (action.fields.some((f) => f.required && f.default === undefined)) continue;
-        const values = Object.create(null);
-        for (const f of action.fields) if (f.default !== undefined) values[f.name] = f.default;
-        void loadRead(surface, action, values);
+        void loadRead(surface, action, reloadValues(action));
       }
     }
   }
@@ -1197,9 +1212,9 @@
     await Promise.all(ids.map((id) => {
       const read = actionById(surface, id);
       if (read === null || read.mode !== "read") return Promise.resolve(false);
-      const values = Object.create(null);
-      for (const f of read.fields) if (f.default !== undefined) values[f.name] = f.default;
-      return loadRead(surface, read, values);
+      // Detaljer vist fra den gamle listen kan gjelde noe som nå er endret eller borte: de tømmes.
+      for (const bound of boundActions(surface, read)) if (bound.mode === "read" && resultAreas[bound.id]) resultAreas[bound.id].textContent = "";
+      return loadRead(surface, read, reloadValues(read));
     }));
   }
 
@@ -1353,6 +1368,7 @@
     const { values, errors } = collect(widgets);
     if (errors.length > 0) { setMessage(msg, "error", errors.join(" ")); return; }
     setMessage(msg, "", "");
+    if (action.keep_values_on_reload === true && resultAreas[action.id]) resultAreas[action.id].keptValues = values;
     await loadRead(surface, action, values);
   }
 
@@ -1398,6 +1414,12 @@
   function boundAreas(surface, action) {
     const nodes = [];
     for (const b of boundActions(surface, action)) {
+      if (b.mode === "read") {
+        const area = el("div", { class: "result", attrs: { id: "res-" + domId(b.id), "aria-live": "polite" } });
+        resultAreas[b.id] = area;
+        nodes.push(area);
+        continue;
+      }
       if (b.row_binding.form) {
         const host = el("div", { class: "row-form-host", attrs: { id: "rowform-" + domId(b.id) } });
         rowHosts[b.id] = host;

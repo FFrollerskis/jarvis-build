@@ -13,7 +13,7 @@
 export const OWNER_UI_CONTRACT_VERSION = 1;
 
 /** Flatene som finnes i koden. `JARVIS_OWNER_UI_SURFACES` kan bare navngi disse (ukjent id = ignorert og meldt i oppstartsloggen). Ingen `*`/`all`. */
-export const OWNER_UI_SURFACE_IDS = ["situations", "vision", "ledger"] as const;
+export const OWNER_UI_SURFACE_IDS = ["situations", "vision", "ledger", "experience"] as const;
 export type OwnerUiSurfaceId = (typeof OWNER_UI_SURFACE_IDS)[number];
 
 /** Katalogruten (eneste NYE serverrute i UI1a). */
@@ -23,6 +23,7 @@ export const OWNER_UI_CATALOG_ENDPOINT = "/owner/surfaces";
  * Den LUKKEDE allowlisten: hver rute en flate kan kalle. Speilet i `apps/web/owner.html` (`ENDPOINT_ALLOWLIST`), låst likt av en kildetest. En flate som legger til en rute må legge den hit (og i siden) i SAMME commit.
  * UI1a: situasjonsflaten (`/situations/signals/*`, nøyaktig nøklene i rutetabellen i `situation-signal-routes.ts`).
  * UI1b: syn (`/vision/*` i `vision-routes.ts`, uten de to ENHETSRUTENE `capture/pending` og `capture/upload`) og verktøy-ledger (`/tool-ledger/*` i `tool-ledger-routes.ts`).
+ * WP-CI1b: erfaringsregisteret (`/owner/experience-ledger*`, nøklene i rutetabellen i `experience-ledger-routes.ts`). De tre lesehandlingene deler ÉN sti og skilles av et fast `body.action`.
  */
 export const OWNER_UI_ENDPOINTS: readonly string[] = Object.freeze([
   "/situations/signals/subscriptions/list", "/situations/signals/status", "/situations/signals/log", "/situations/signals/assessments", "/situations/signals/simulate", "/situations/signals/rule-tuning",
@@ -30,7 +31,8 @@ export const OWNER_UI_ENDPOINTS: readonly string[] = Object.freeze([
   "/situations/signals/feedback", "/situations/signals/rule-tuning/reset",
   "/vision/cameras/list", "/vision/status", "/vision/last-seen", "/vision/inventory", "/vision/retention/get",
   "/vision/cameras/register", "/vision/cameras/update", "/vision/cameras/remove", "/vision/capture/request", "/vision/retention/set",
-  "/tool-ledger/queue", "/tool-ledger/resolve"
+  "/tool-ledger/queue", "/tool-ledger/resolve",
+  "/owner/experience-ledger", "/owner/experience-ledger/correct", "/owner/experience-ledger/forget"
 ]);
 
 export type OwnerUiCapabilityClass = "A" | "B" | "C" | "D";
@@ -100,6 +102,8 @@ export interface OwnerUiResultSpec {
   readonly single_row?: boolean;
   /** Punktsti til det TOTALE antallet i svaret; er det større enn antall rader, sier flaten at listen er kuttet. */
   readonly count_path?: string;
+  /** `detail`: objekter og lister av objekter under `path` vises som felt (begrenset dybde) i stedet for avkortet JSON (WP-CI1b). */
+  readonly nested?: boolean;
 }
 
 export interface OwnerUiRowBinding {
@@ -166,6 +170,8 @@ export interface OwnerSurfaceAction {
   readonly confirm_details?: readonly OwnerUiReplyDetail[];
   /** Setningen om gjentatte forsøk i «utfall ukjent»-meldingen (utelatt = standardteksten om uavklarte handlinger). */
   readonly unknown_hint_no?: string;
+  /** Lesehandling: automatisk oppfriskning og omlasting etter en skriving bruker eierens sist innsendte verdier (f.eks. blading), ikke standardverdiene. Utelatt = standardverdiene. */
+  readonly keep_values_on_reload?: true;
 }
 
 export interface OwnerUiSection {

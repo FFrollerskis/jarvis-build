@@ -5,9 +5,9 @@
   "description": "Frosset oversikt over console.*-kall i produksjonskoden som skriver ut feiltekst (.message/.stack/feilobjekt) UTEN en redigerer (redactLogText, redactForLog, clipRedacted, scanForSecrets m.fl.). Tellingen er per fil og kan bare gå NED: vakttesten modules/core/test/mc8b-log-sinks.test.ts feiler når en fil får flere slike kall, når en NY fil får et, og når en fil får færre uten at denne baselinen strammes inn (taket skal alltid være lik det faktiske antallet). Funnene er ikke tømt i denne WP-en: en generell loggredigering hører til DX2, og tre av filene er hotspot-filer (apps/api/src/main.ts, apps/api/src/worker-main.ts, modules/tool-gateway/src/gateway.ts) som WP-MC8b ikke rører. Hvert kall kan bære leverandør-, bruker- eller databasetekst (en pg-feilmelding kan inneholde radverdier), så oppfølgingen er å pakke feiltekst i redactLogText eller bytte til en kode/klasse-etikett.",
   "followup": "DX2: pakk feiltekst i redactLogText (eller logg kun err.name og en kode) i hver fil under, og senk tallet i samme endring. Hotspot-filene krever navngitt tillatelse (WP-CI0-flagget for main.ts/worker-main.ts/gateway.ts).",
   "raw_console_sites": {
-    "apps/api/src/main.ts": 10,
+    "apps/api/src/main.ts": 8,
     "apps/api/src/server.ts": 5,
-    "apps/api/src/worker-main.ts": 5,
+    "apps/api/src/worker-main.ts": 4,
     "modules/model-gateway/src/model-gateway.ts": 5,
     "apps/api/src/conversation.ts": 4,
     "apps/api/src/worker-registry-wiring.ts": 1,

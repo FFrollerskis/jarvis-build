@@ -2,13 +2,10 @@
   "schema_version": "1.0.0",
   "description": "WP-CRIT1 AC1: produksjonsfiler og programkomponenter som er bygget uten å være koblet inn i en kjørende sammensetning. Hver rad har begrunnelse, eier-WP og utløpsdato; antall og fingeravtrykk er pinnet i unwired.guard.test.ts. Se docs/runbooks/WPCRIT1_CONNECTION_GUARDS.md.",
   "waivers": [
-    { "id": "context-engine", "kind": "unwired", "reason": "Den personlige kontekstmotoren og avledningene brukes ikke av noen rute, verktøy eller jobb; tabellen for kontekstobservasjoner verken skrives eller leses i drift.", "owner_wp": "UNASSIGNED", "expires": "2027-03-31", "files": [
+    { "id": "context-engine", "kind": "unwired", "reason": "Den personlige kontekstmotoren og avledningene brukes ikke av noen rute, verktøy eller jobb; tabellen for kontekstobservasjoner verken skrives eller leses i drift. FRYST til DPIA og eierbeslutning foreligger (WP-CTX1).", "owner_wp": "WP-CTX1", "expires": "2027-12-31", "files": [
       "modules/context/src/derive.ts",
       "modules/context/src/service.ts",
       "modules/context/src/types.ts"
-    ] },
-    { "id": "memory-export", "kind": "unwired", "reason": "Den menneskelesbare minneeksporten (MEMORY_ARCHITECTURE §8) er ikke koblet til noen rute, jobb eller kommando.", "owner_wp": "UNASSIGNED", "expires": "2027-03-31", "files": [
-      "modules/memory/src/export.ts"
     ] },
     { "id": "anomaly-detectors", "kind": "unwired", "reason": "Detektorene for kostnadstopp og stillestående jobb er bygget og testet, men ingen kilde i drift kaller dem.", "owner_wp": "UNASSIGNED", "expires": "2027-03-31", "files": [
       "modules/situations/src/anomaly-detectors.ts"
@@ -35,10 +32,6 @@
       "modules/commitments/src/ports.ts",
       "modules/commitments/src/service.ts",
       "modules/commitments/src/store.ts"
-    ] },
-    { "id": "event-envelope-outbox", "kind": "unwired", "reason": "Hendelseskonvolutt v2 og utboks er bygget, men ingen produsent eller konsument er koblet i drift.", "owner_wp": "WP-DX1b", "expires": "2027-06-30", "files": [
-      "modules/core/src/services/event-outbox.ts",
-      "packages/contracts/src/event-v2.ts"
     ] },
     { "id": "ci-contracts", "kind": "unwired", "reason": "Fasevakten for læringslaget er ren data uten kjørende bruker (oppgavefamiliene brukes nå av erfaringsregisteret).", "owner_wp": "WP-CI1a", "expires": "2027-06-30", "files": [
       "packages/contracts/src/learning-phases.ts"
@@ -173,7 +166,6 @@
   "components": [
     { "id": "client.mobile", "reason": "Swift-klienten har ikke bygg eller utrulling i dette repoet; ingen importgraf kan bevise at den er koblet.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31" },
     { "id": "core.erasure", "reason": "Programindeksen fører slettetjenesten som ikke koblet, men den kobles i main.ts bak flagg: indeksen er foreldet og må oppdateres.", "owner_wp": "UNASSIGNED", "expires": "2027-03-31" },
-    { "id": "core.event-transport", "reason": "Hendelseskonvolutt v2 og utboks har ingen produsenter eller konsumenter i drift.", "owner_wp": "WP-DX1b", "expires": "2027-06-30" },
     { "id": "dx.correlation", "reason": "Typene og hjelperne importeres, men ingen kallsted stempler korrelasjon (trace/span) ennå.", "owner_wp": "WP-DX1b", "expires": "2027-06-30" },
     { "id": "dx.error-codes", "reason": "Katalogen importeres av kontraktene, men ingen kjørende kodevei bruker kodene ennå.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31" },
     { "id": "ev.capability-registry", "reason": "Registeret over lærte evner er bygget, men ikke koblet til gateway eller tjeneste.", "owner_wp": "WP-EV18b", "expires": "2027-06-30" },

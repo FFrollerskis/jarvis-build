@@ -123,7 +123,12 @@ Obligatoriske felt på `memory_items`: `owner_person_id`, `tenant_id`, `space`, 
 
 ## 8. Menneskelesbar eksport
 
-Generert fra databasen (enveis):
+Eksporten er enveis (generert fra databasen, aldri skrivekilde) og skjer på eierens forespørsel på eierruten `POST /owner/memory-data` (kun eieren, step-up, hemmelighetsskannet og avgrenset): strukturert JSON
+(`modules/memory/src/export-json.ts`) eller, med `JARVIS_MEMORY_EXPORT_MARKDOWN=on`, de samme dataene som Markdown-filer (`modules/memory/src/export-markdown.ts`): én fil per seksjon (`health` i egne filer) og en
+oversikt, all lagret tekst inne i kodeblokker. Samtaletekst er ikke med (står som utelatt i eksporten).
+
+**Periodisk fileksport til disk (DEFERRED):** den tidligere `MemoryExporter` skrev til en målmappe, ble aldri koblet til en jobb (JARVIS-060) og er fjernet i WP-WIRE1a. Skissen under er målbildet for en senere,
+eierbesluttet jobb (med samme redaksjon, tak og tilgangskontroll som ruten):
 
 ```
 memory/people/tobias/{profile,personal,health,business/<company_id>,
@@ -132,9 +137,6 @@ memory/sites/<site_id>/
 memory/conversations/<year>/<month>/
 memory/archive/
 ```
-
-Eksporten kjøres periodisk og ved behov; den inngår i backupplanen, men er aldri skrivekilde. (`MemoryExporter` er bygget,
-ikke koblet til en jobb – JARVIS-060.)
 
 ## 9. Evaluering (port før høy autoritet)
 

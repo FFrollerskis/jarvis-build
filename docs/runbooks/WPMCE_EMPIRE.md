@@ -13,7 +13,7 @@ Hver virksomhet (tenant med organisasjonsprofil) får ett lagret sikkerhetsnivå
 - senkes aldri automatisk: faller gulvet, blir nivået stående til eieren selv senker det;
 - endres av eieren (opp eller ned) KUN som klasse D med signert godkjenning.
 
-Nivået **håndhever ingenting ennå** utover seg selv: ingen annen funksjon leser det for å nekte noe. Det er et register (og senere grunnlaget for EmpireGrant i del b). `organizations.security_tier` (Company Lock, migrasjon 167) er en annen, uavhengig kolonne og røres ikke.
+Nivået **håndhever ingenting ennå** utover seg selv: ingen annen funksjon leser det for å nekte noe. Det er et register (og senere grunnlaget for EmpireGrant i del b). `organizations.security_tier` (Company Lock; kolonnen fra migrasjon 160, det lukkede vokabularet fra 168) er en annen, uavhengig kolonne og røres ikke.
 
 ## 2. Koblet / ikke koblet
 

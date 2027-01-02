@@ -1,15 +1,16 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import type pg from "pg";
-import type { DataSensitivity } from "@jarvis/contracts";
+import { classifyTaskFamily, LEARNING_EXCLUDED_TOOL_KEYS, type DataSensitivity } from "@jarvis/contracts";
 import { enterErasureFence, redactForLog, registerSignalDrain, writeAudit, type SignalDrainProc } from "@jarvis/core";
 import {
-  experienceStats, forgetExperience, getExperience, listExperiences, purgeExpiredExperiences, retentionWindows, runExperienceProjection,
-  type ExperiencePorts, type RetentionWindows, type SignalFacts, type TaskFacts, type ToolFacts
+  correctExperience, experienceStats, forgetExperience, getExperience, listExperiences, purgeExpiredExperiences, retentionWindows, runExperienceProjection,
+  type ContentVerdicts, type ExperiencePorts, type RetentionWindows, type SignalFacts, type TaskFacts, type ToolFacts
 } from "@jarvis/learning";
 import { classifyContentSensitivity } from "@jarvis/model-gateway";
 import { boundedInt, DEFAULT_SIGNAL_LOG_RETENTION_DAYS, isSignalSource, RESTRICTED_DOMAINS, ruleFor, SIGNAL_LOG_RETENTION_BOUNDS } from "@jarvis/situations";
-import { jobSensitivity } from "@jarvis/tasks";
+import { holdsRestrictedContent, jobSensitivity } from "@jarvis/tasks";
 import { inferEffect, isFinancialNamespace, toolDataSensitivity, type Sensitivity, type ToolDefinition } from "@jarvis/tool-gateway";
+import { correctionAppender } from "./experience-correction.ts";
 import type { ExperienceLedgerApiDeps } from "./experience-ledger-routes.ts";
 import { underBrake, type BrakeReader } from "./kill-switch-brake.ts";
 
@@ -66,10 +67,26 @@ export function experienceRetentionWindows(env: Readonly<Record<string, string |
   return retentionWindows(boundedInt(env["JARVIS_SITUATION_LOG_RETENTION_DAYS"], SIGNAL_LOG_RETENTION_BOUNDS.min, SIGNAL_LOG_RETENTION_BOUNDS.max, DEFAULT_SIGNAL_LOG_RETENTION_DAYS));
 }
 
+/**
+ * Har jobben fått tilgang til et økonomi- eller helseverktøy (`allowed_tools`: `tool_id` gir alle handlingene, `tool_id.action` kun den ene)? Da utelates jobben og kallene under den helt (D-378): det jobben
+ * kunne lese kan stå i det den gjorde. Samme verktøyliste som oppgavefamiliene bruker.
+ */
+function grantsExcludedTool(allowed: unknown): boolean {
+  if (!Array.isArray(allowed)) return false;
+  return allowed.some((entry: unknown) => {
+    if (typeof entry !== "string") return false;
+    const [tool, action] = entry.normalize("NFKC").toLowerCase().split(".", 2);
+    return (
+      LEARNING_EXCLUDED_TOOL_KEYS.some((key) => key === `${tool}.${action}` || (action === undefined && key.startsWith(`${tool}.`))) ||
+      classifyTaskFamily({ source: "tool_execution", tool_name: tool, action }).learning_blocks.includes("restricted_domain")
+    );
+  });
+}
+
 /** Fakta utledet av en jobbkontrakt i flukt (kontrakten lagres aldri av registeret). En sensitivitet som ikke kan bestemmes utelates, og da mangler fakta. */
 export function taskFactsOf(contract: unknown): TaskFacts {
   if (typeof contract !== "object" || contract === null) return { erased: false, memory_spaces: [] };
-  const read = contract as { erased?: unknown; agent_profile?: unknown; allowed_memory_spaces?: unknown };
+  const read = contract as { erased?: unknown; agent_profile?: unknown; allowed_memory_spaces?: unknown; allowed_tools?: unknown };
   if (read.erased === true) return { erased: true, memory_spaces: [] };
   const spaces = Array.isArray(read.allowed_memory_spaces) ? read.allowed_memory_spaces.filter((s): s is string => typeof s === "string") : [];
   let sensitivity: DataSensitivity | undefined;
@@ -78,12 +95,26 @@ export function taskFactsOf(contract: unknown): TaskFacts {
   } catch {
     sensitivity = undefined;
   }
+  if (grantsExcludedTool(read.allowed_tools)) sensitivity = "SECRET_RESTRICTED";
   return {
     erased: false,
     ...(typeof read.agent_profile === "string" ? { agent_profile: read.agent_profile } : {}),
     memory_spaces: spaces,
     ...(sensitivity !== undefined ? { data_sensitivity: sensitivity } : {})
   };
+}
+
+/**
+ * Jobbens svar og feiltekst klassifiseres i minnet med samme funksjon som jobblisten og leveringen (`holdsRestrictedContent`); kodejobbens `description` er dens svartekst. Teksten forlater aldri funksjonen:
+ * den lagres, logges og returneres ikke. Kan den ikke klassifiseres, regnes jobben som begrenset.
+ */
+export function jobContentRestrictedOf(job: { result: unknown; last_error: string | null }): boolean {
+  try {
+    const result = typeof job.result === "object" && job.result !== null ? (job.result as { text?: unknown; restricted?: unknown; description?: unknown }) : null;
+    return holdsRestrictedContent({ result, last_error: job.last_error }) || holdsRestrictedContent({ result: { text: result?.description }, last_error: null });
+  } catch {
+    return true;
+  }
 }
 
 /** Et signal fra et begrenset domene (helse, syn) utelates helt. En ukjent regel gir ingen sensitivitet (manglende fakta). */
@@ -99,9 +130,11 @@ export function experienceWritePorts(): Pick<ExperiencePorts, "fence" | "audit">
   return {
     fence: (client, tenantId) => enterErasureFence(client, tenantId),
     audit: async (client, tenantId, event) => {
-      await writeAudit(client, { tenant_id: tenantId, person_id: event.actor_person_id ?? "system" }, {
+      await writeAudit(client, { tenant_id: tenantId, person_id: event.actor_person_id ?? "system", ...(event.session_id === undefined ? {} : { session_id: event.session_id }) }, {
         type: event.type,
-        payload: { ...event.counts, ...(event.experience_id === undefined ? {} : { experience_id: event.experience_id }) }
+        ...(event.task_id === undefined ? {} : { task_id: event.task_id }),
+        ...(event.trace_id === undefined ? {} : { trace_id: event.trace_id }),
+        payload: { ...event.counts, ...(event.experience_id === undefined ? {} : { experience_id: event.experience_id }), ...(event.event_id === undefined ? {} : { event_id: event.event_id }) }
       });
     }
   };
@@ -119,6 +152,7 @@ export function createExperiencePorts(gateway: ToolLookup): ExperiencePorts {
       return definition === undefined ? undefined : toolFactsOf(definition);
     },
     taskFacts: taskFactsOf,
+    jobContentRestricted: jobContentRestrictedOf,
     signalFacts: signalFactsOf,
     spaceSensitivity: (space) => classifyContentSensitivity({ memory_spaces: [space] }).sensitivity
   };
@@ -127,6 +161,8 @@ export function createExperiencePorts(gateway: ToolLookup): ExperiencePorts {
 export interface ExperienceLoop {
   /** Kjører én runde nå; hopper over mens en forrige runde pågår (aldri to samtidig) eller etter `stop`. */
   tick(): Promise<void>;
+  /** «Les det som nettopp ble skrevet»: venter på en pågående runde og kjører så en ny (etter `stop` gjør den ingenting). */
+  kick(): Promise<void>;
   /** Starter timeren og kjører første runde med en gang. */
   start(): void;
   /** Stopper timeren og venter på en pågående runde. */
@@ -148,6 +184,11 @@ export function createExperienceLoop(opts: { intervalMs: number; run: () => Prom
   };
   return {
     tick,
+    async kick() {
+      // En pågående runde kan ha lest hendelsene før de ble committet; vent på den og kjør så en fersk.
+      if (inFlight) await inFlight;
+      await tick();
+    },
     start() {
       if (stopped || timer) return;
       timer = setInterval(() => void tick(), opts.intervalMs);
@@ -196,6 +237,7 @@ export function createExperienceLedger(deps: ExperienceLedgerDeps): ExperienceLe
   const log = deps.log ?? ((line: Record<string, unknown>) => console.log(JSON.stringify(line)));
   const ports = createExperiencePorts(deps.gateway);
   const windows = experienceRetentionWindows(deps.env);
+  const contentVerdicts: ContentVerdicts = new Map();
   const { pool, tenantId, killSwitch } = deps;
 
   // Prosjektoren skriver (passivt) i ci_*-tabellene og står under nødbremsen; oppryddingen sletter kun utløpte rader og kjører også med bremsen på.
@@ -204,7 +246,7 @@ export function createExperienceLedger(deps: ExperienceLedgerDeps): ExperienceLe
     onError: (err) => log({ msg: "ci_experience_projection_failed", error: redactForLog(err, 200) }),
     run: async () => {
       await underBrake(killSwitch, "experience-ledger-projector", async () => {
-        const report = await runExperienceProjection({ pool, tenantId, ports, windows });
+        const report = await runExperienceProjection({ pool, tenantId, ports, windows, contentVerdicts });
         if (Object.values(report).some((n) => n > 0)) log({ msg: "ci_experience_projection", ...report });
       }, { logEveryMs: EXPERIENCE_BRAKE_LOG_EVERY_MS });
     }
@@ -227,7 +269,13 @@ export function createExperienceLedger(deps: ExperienceLedgerDeps): ExperienceLe
       list: (tenant, filter) => listExperiences(pool, tenant, filter),
       get: (tenant, experienceId) => getExperience(pool, tenant, experienceId),
       stats: (tenant) => experienceStats(pool, tenant),
-      forget: (tenant, experienceId, actorPersonId) => forgetExperience({ pool, tenantId: tenant, ports }, experienceId, actorPersonId)
+      forget: (tenant, experienceId, actorPersonId) => forgetExperience({ pool, tenantId: tenant, ports }, experienceId, actorPersonId),
+      // Rettelsen committes først; deretter leser prosjektoren hendelsen (ikke vent på svaret, og under nødbremsen hopper runden over som alle andre).
+      correct: async (tenant, experienceId, actor) => {
+        const result = await correctExperience({ pool, tenantId: tenant, ports, append: correctionAppender(tenant, actor) }, experienceId, actor);
+        if (result.status === "corrected") void projector.kick();
+        return result;
+      }
     },
     projector,
     retention,

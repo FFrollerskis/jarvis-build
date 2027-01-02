@@ -12,7 +12,8 @@ import { ROOT } from "./support/mc8b-retrieval-scan.ts";
  */
 // 84/39 ved levering; 85/40 etter flettingen av main: WP-H3 la til ETT rått kall (`apps/api/src/worker-registry-wiring.ts`, kun en kontrollert konfigurasjonsfeil-tekst eller en konstant) som er ført ærlig inn i baselinen (ikke unntatt).
 // 84/40 etter WP-SECFIX23: ett av de rå kallene i `modules/memory/src/memory-writer.ts` (embedding-feil for episoder) falt bort; taket strammet tilsvarende.
-const RAW_CEILING = 84;
+// 81/40 etter WP-WIRE1a: de tre rå kallene for enhetsregisterets fjernede oppfriskning (to i `apps/api/src/main.ts`, ett i `worker-main.ts`) finnes ikke lenger.
+const RAW_CEILING = 81;
 const FILE_CEILING = 40;
 
 interface Baseline {

@@ -180,7 +180,7 @@ describe("kilden: main.ts har ÉN kobling og gir den det rensede miljøet", () =
   });
 
   it("wiringen, flaggene og katalogen leser aldri prosessmiljøet, og ruten leser aldri flagg", () => {
-    for (const file of ["wiring.ts", "flags.ts", "catalog.ts", "routes.ts", "contract.ts", "surfaces/situations.ts", "surfaces/vision.ts", "surfaces/ledger.ts", "surfaces/common.ts"]) {
+    for (const file of ["wiring.ts", "flags.ts", "catalog.ts", "routes.ts", "contract.ts", "surfaces/situations.ts", "surfaces/vision.ts", "surfaces/ledger.ts", "surfaces/experience.ts", "surfaces/common.ts"]) {
       const source = read(`../src/owner-ui/${file}`);
       expect(source.includes("process.env"), file).toBe(false);
       expect(/\bprocess\b/.test(source), file).toBe(false);

@@ -61,7 +61,8 @@
     { "job": "experience-ledger-retention", "test": "modules/learning/test/wpci1a-isolation-owner-db.test.ts", "calls": ["purgeExpiredExperiences"] },
     { "job": "telephony-sweep", "test": "modules/telephony/test/wpjx5a-outbound-db.test.ts", "calls": ["sweepTelephony"] },
     { "job": "knowledge-gap-detect", "test": "modules/knowledge-gap/test/knowledge-gap-db.test.ts", "calls": ["runKnowledgeGapDetection"] },
-    { "job": "knowledge-gap-sweep", "test": "modules/knowledge-gap/test/knowledge-gap-db.test.ts", "calls": ["sweepKnowledgeGaps"] }
+    { "job": "knowledge-gap-sweep", "test": "modules/knowledge-gap/test/knowledge-gap-db.test.ts", "calls": ["sweepKnowledgeGaps"] },
+    { "job": "incident-producers", "test": "apps/api/test/wpwire1a-incident-producers-flight.test.ts", "calls": ["startApiIncidentProducers"] }
   ],
   "other_jobs": [
     { "job": "job-runner-sweep", "file": "ops/job-runner/server.mjs", "test": "ops/job-runner/test/lifecycle.test.mjs", "calls": ["sweep"] }
@@ -71,8 +72,5 @@
     { "file": "modules/model-gateway/src/job-relay.ts", "reason": "Overvåker én pågående videresending og avbryter den når nødbremsen eller pausen slår inn; lever bare så lenge forespørselen, ingen planlagt kjøring." },
     { "file": "modules/vision/src/poller.ts", "reason": "Løkken er selve synspolleren: jobben vision-poller er registrert i vision-runtime.ts og bevist over, ikke en egen jobb her." }
   ],
-  "waivers": [
-    { "id": "incident-producers", "job": "incident-producers", "reason": "Ingen test i standardsuiten kaller startApiIncidentProducers; flyten XX-02 (manuell) starter produsentene i full, men kontrollerer ingenting om dem.","owner_wp": "UNASSIGNED", "expires": "2027-03-31" },
-    { "id": "device-registry-refresh", "job": "device-registry-refresh", "reason": "Tidtakeren kaller PgDeviceRegistry.refresh(), som er en tom bakoverkompatibel metode: det finnes ingen kjøring å bevise.", "owner_wp": "UNASSIGNED", "expires": "2027-06-30" }
-  ]
+  "waivers": []
 }

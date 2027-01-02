@@ -179,11 +179,17 @@ export interface ControlCenterBuildContext {
    * (siden uten modell i løkka og en lokal modell, D-378 punkt 2). Senteret setter ALDRI dette selv; kun registeret fra transportens trusted kontekst.
    */
   restrictFinance?: boolean;
+  /**
+   * WP-WIRE1a: rapporten går rett i eierens signerte HTTP-svar og ingen andre steder (transporten setter den kun når kallet selv sier det og ingen modell betjener det). NEKT SOM STANDARD: uten `true` kan rapporten nå en modell, og en
+   * seksjon bare eieren skal se (policy-journalen i Autoritet-senteret) bygges ikke - verken spørringen eller seksjonen. Senteret setter ALDRI dette selv.
+   */
+  ownerHttpResponse?: boolean;
 }
 
 /** Valg ved bygging av en rapport (trusted lag, aldri fra modell-parametre). */
 export interface ControlCenterBuildOptions {
   restrictFinance?: boolean;
+  ownerHttpResponse?: boolean;
 }
 
 /**

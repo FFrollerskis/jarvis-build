@@ -274,7 +274,8 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
   it("HVER setInterval-jobb i api-prosessen er registrert: ALLE referanser (også alias som `const every = setInterval`) per fil er festet, og registeret har like mange interval/timer-oppføringer per fil", () => {
     // Antall REFERANSER til setInterval per fil (kall, alias og typeof). worker-registry-wiring har 3 kall + 2 typereferanser.
     const EXPECTED_INTERVALS: Record<string, number> = {
-      "apps/api/src/main.ts": 4, "apps/api/src/follow-up-push.ts": 1, "apps/api/src/heartbeat-sender.ts": 1, "apps/api/src/claude-budget-surfaces.ts": 1, "apps/api/src/recovery-wiring.ts": 1,
+      // WP-WIRE1a: 4 -> 3 (30 s-tidtakeren for den tomme `deviceRegistry.refresh()` er fjernet)
+      "apps/api/src/main.ts": 3, "apps/api/src/follow-up-push.ts": 1, "apps/api/src/heartbeat-sender.ts": 1, "apps/api/src/claude-budget-surfaces.ts": 1, "apps/api/src/recovery-wiring.ts": 1,
       "apps/api/src/comms-wiring.ts": 1, "apps/api/src/mc-security-events.ts": 1, "apps/api/src/incident-producers.ts": 1, "apps/api/src/worker-registry-wiring.ts": 5, "apps/api/src/telephony-wiring.ts": 1, "apps/api/src/diagnostic-index-wiring.ts": 1,
       // WP-CI1a: ÉN referanse i den felles løkkefabrikken for BEGGE jobbene (`experience-ledger-projector`, `experience-ledger-retention`)
       "apps/api/src/experience-ledger-wiring.ts": 1,
@@ -282,7 +283,7 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
       "apps/api/src/knowledge-gap-wiring.ts": 1
     };
     expect(perFile(/\bsetInterval\b/g)).toEqual(EXPECTED_INTERVALS);
-    expect(registered("apps/api/src/main.ts")).toBe(5); // 4 setInterval + 1 setTimeout (boot-kick)
+    expect(registered("apps/api/src/main.ts")).toBe(4); // 3 setInterval + 1 setTimeout (boot-kick)
     for (const file of Object.keys(EXPECTED_INTERVALS).filter((f) => f !== "apps/api/src/main.ts" && f !== "apps/api/src/worker-registry-wiring.ts")) expect(registered(file), file).toBeGreaterThanOrEqual(1);
     expect(registered("apps/api/src/worker-registry-wiring.ts")).toBe(1);
   });

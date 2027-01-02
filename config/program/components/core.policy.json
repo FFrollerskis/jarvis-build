@@ -27,8 +27,8 @@
       "modules/policy/src/index.ts",
       "modules/policy/src/policy-gateway.ts"
     ],
-    "fingerprint": "sha256:a06002e0a2addae9e60f16d4c66479b415dbc57e5b0a43e7bc03fa123055282d",
-    "changed_at": "2026-12-25T19:04:42.999Z"
+    "fingerprint": "sha256:f5a9f56613b83667e360aaecebd304c50df622ffb37a45f17d8fe98eef9454e2",
+    "changed_at": "2027-01-02T03:44:30.058Z"
   },
   "code_paths": [
     "modules/core/src/services/authority-v2-store.ts",

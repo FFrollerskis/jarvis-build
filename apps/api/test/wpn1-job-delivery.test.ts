@@ -367,7 +367,11 @@ describe("D: kildevakt - hvem setter `restrictedOrigin` (kun trusted kode)", () 
     // WP-SECFIX15: avgjørelsen ligger i `@jarvis/tasks` (`holdsRestrictedContent`), delt med dagsbriefen: ÉN skriving, ÉN eksakt-«true»-lesing, FIRE SQL-uttrekk i ChatJobs (list, get, isRestrictedOrigin, sveipet) og ETT i dagsbriefen.
     // En ny skriving, en ny leser eller en ny fil bryter tallene og må vurderes.
     expect(files.filter((f) => /\brestricted_origin\b/.test(code(readFileSync(f, "utf8")))).map((f) => f.slice(root.length)).sort())
-      .toEqual(["apps/api/src/chat-jobs.ts", "modules/tasks/src/job-content.ts", "modules/tool-gateway/src/daily-brief.ts"]);
+      .toEqual(["apps/api/src/chat-jobs.ts", "modules/learning/src/restricted-jobs.ts", "modules/tasks/src/job-content.ts", "modules/tool-gateway/src/daily-brief.ts"]);
+    // WP-CI1b: erfaringsregisteret er en ren leser (kun til å utelate jobben): ETT SQL-uttrekk med eksakt «true», ingen skriving.
+    const register = code(readFileSync(`${root}modules/learning/src/restricted-jobs.ts`, "utf8"));
+    expect(register.match(/\brestricted_origin\b/g)).toHaveLength(1);
+    expect(register).toContain("contract #>> '{input,data,restricted_origin}' = 'true'");
     expect(chatJobs.match(/restricted_origin:\s*true/g)).toHaveLength(1);
     expect(chatJobs).not.toContain('restricted_origin === "true"');
     expect(jobContent.match(/restricted_origin === "true"/g)).toHaveLength(1);

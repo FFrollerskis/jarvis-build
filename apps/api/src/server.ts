@@ -1543,8 +1543,9 @@ async function route(req: IncomingMessage, res: ServerResponse, deps?: ApiDeps):
       if (resolved.responded) return;
       return json(res, 403, { error: "identity_denied", reason: resolved.reason });
     }
+    // WP-WIRE1a: svaret går rett i denne ruten (aldri til en modell) - kun derfor bygges seksjoner bare eieren skal se (policy-journalen). Uten merket nektes de, også for modellverktøyet.
     const result = await deps.executive.gateway.execute({
-      identity: resolved.identity, tool_id: "executive", action: "get_control_center", parameters
+      identity: resolved.identity, tool_id: "executive", action: "get_control_center", parameters, resultAudience: "owner_http"
     });
     if (!result.ok) {
       return json(res, 403, { error: "tool_denied", reason: result.reason });

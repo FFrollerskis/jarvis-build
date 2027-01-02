@@ -313,7 +313,7 @@ HF4 eier Empire-UX og gjenbrukbar ekspertintelligens (kunnskap er data, ikke aut
 - **Planer og §:** HF3 MC-2 og D-MC-09; HF4 §19 (MC-E1).
 - **Kanonisk eier (§24.1):** HF4 for tier-taksonomien; HF3 for vaultpolicyen som bruker den.
 - **Komponenter og kontrakter:** `modules/empire` (tier-gulv); kolonnen `organizations.security_tier` (migrasjon 160, nullable, ingen verdier).
-- **Midlertidig oppførsel:** tier lagres én gang, autoritativt, i HF4-tabellen (MC-E1); kolonnen på organisasjonen er avledet og har ingen verdier ennå; MC-E1-definisjonen kommer før vaultpolicy per tier.
+- **Midlertidig oppførsel:** tier lagres én gang, autoritativt, i HF4-tabellen (MC-E1); kolonnen på organisasjonen er Company Lock sin (`standard`/`elevated`/`high`, migrasjon 168) og avledes ikke av tier-tabellen ennå; MC-E1-definisjonen kommer før vaultpolicy per tier.
 - **Status:** `DEFERRED`
 - **Referanse:** D-491 (designvalget), D-507; `docs/runbooks/WPMC2_ORG_SCHEMA.md`.
 - **Hvem avgjør:** lead i MC-E1-pakken.

@@ -21,10 +21,10 @@ import {
  *
  * INVARIANT (CLAUDE.md regel 7): aktive minner med tillitsnivå `untrusted` skal ikke finnes - ubetrodd innhold går via karantene og blir `internal` først ved eierens godkjenning. Et slikt funn er FAIL.
  *
- * DEFERRED (ikke stille utelatt): handlinger fra panelet. Godkjenn/avvis av karantene-forslag bruker dashbordets eksisterende minneforslag-rute; sletting (ErasureService) og eksport (MemoryExporter)
- * har ingen app-rute ennå (JARVIS-060) og ingen sporbar eksportlogg - eksport er derfor `ikke målt`.
+ * DEFERRED (ikke stille utelatt): handlinger fra panelet. Godkjenn/avvis av karantene-forslag bruker dashbordets eksisterende minneforslag-rute; sletting (ErasureService) og eksport (MemoryJsonExporter)
+ * har ingen app-rute uten flagget under (JARVIS-060) og ingen sporbar eksportlogg - eksport er derfor `ikke målt`.
  * WP-H3: med `JARVIS_CONTROL_CENTER_MEMORY_ERASURE=on` finnes eier-ruten `POST /owner/memory-data` (eksport, slettplan, bekreftet sletting; `memory-data.ts`). Da viser Sletting og eksport-seksjonen at inngangen er koblet inn og
- * MÅLER eksport og sletting via ruten fra revisjonssporet (`audit_events` `memory_data.*`, kun tellere og tidspunkt, siste 30 døgn); eksport via backupplanen er fortsatt ikke målt. Uten flagget er senteret uendret (main).
+ * MÅLER eksport og sletting via ruten fra revisjonssporet (`audit_events` `memory_data.*`, kun tellere og tidspunkt, siste 30 døgn). Det finnes ingen periodisk fileksport (DEFERRED, WP-WIRE1a).
  */
 
 /** Daglige minnejobber (`DailyScheduler`): oppbevaring, re-embedding, sensitivitetsvask og profil. */
@@ -289,8 +289,8 @@ function memoryDataItems(activity: Settled<MemoryDataActivityRead> | null, nowMs
   items.push(controlItem({
     id: "export_activity", label: `Eksport via appen (siste ${a.window_days} døgn)`, status: "OK", observed_at: a.exported.last_at,
     detail_no: a.exported.n === 0
-      ? `Ingen eksport via appen siste ${a.window_days} døgn (målt fra revisjonssporet). Eksport via backupplanen er IKKE målt.`
-      : `${a.exported.n} eksporter via appen siste ${a.window_days} døgn, siste ${rel(a.exported.last_at)} (målt fra revisjonssporet; kun tellere). Eksport via backupplanen er IKKE målt.`,
+      ? `Ingen eksport via appen siste ${a.window_days} døgn (målt fra revisjonssporet).`
+      : `${a.exported.n} eksporter via appen siste ${a.window_days} døgn, siste ${rel(a.exported.last_at)} (målt fra revisjonssporet; kun tellere).`,
     facts: { measured: true, source: "audit_events", window_days: a.window_days, exports: a.exported.n, last_at: a.exported.last_at }
   }));
   // Hvert forsøk skriver én intensjonsrad og ett utfall (fullført eller feilet): «uten utfall» regnes mot ALLE feilede forsøk, løste og åpne. Kun de ÅPNE feilene (ikke fulgt av en fullført sletting med samme nøkkel) gjør statusen FEIL (A-I3).
@@ -562,8 +562,8 @@ export function createMemoryCenter(deps: MemoryCenterDeps): ControlCenterDefinit
             ? "erasure_requests + erasure_fingerprints + audit_events (memory_data.*) (tenant-RLS; omfang, antall og tidspunkt, aldri innhold)"
             : "erasure_requests + erasure_fingerprints (tenant-RLS; omfang og antall, aldri innhold)",
           summary_no: dataRoute
-            ? `${v.by_status.reduce((a, g) => a + g.n, 0)} sletteforespørsler (${v.failed} feilet, ${v.pending_stale} står fast). Eksport, slettplan og sletting er koblet inn som eierrute (${MEMORY_DATA_PATH}, JARVIS-060); bruk via ruten er MÅLT fra revisjonssporet (siste ${MEMORY_DATA_WINDOW_DAYS} døgn), eksport via backupplanen er IKKE målt.`
-            : `${v.by_status.reduce((a, g) => a + g.n, 0)} sletteforespørsler (${v.failed} feilet, ${v.pending_stale} står fast). Slette- og eksporthandlinger finnes ikke som app-rute ennå (DEFERRED, JARVIS-060); eksport er IKKE målt (ingen eksportlogg - MemoryExporter kjøres av backupplanen).`
+            ? `${v.by_status.reduce((a, g) => a + g.n, 0)} sletteforespørsler (${v.failed} feilet, ${v.pending_stale} står fast). Eksport, slettplan og sletting er koblet inn som eierrute (${MEMORY_DATA_PATH}, JARVIS-060); bruk via ruten er MÅLT fra revisjonssporet (siste ${MEMORY_DATA_WINDOW_DAYS} døgn).`
+            : `${v.by_status.reduce((a, g) => a + g.n, 0)} sletteforespørsler (${v.failed} feilet, ${v.pending_stale} står fast). Slette- og eksporthandlinger finnes ikke som app-rute ennå (DEFERRED, JARVIS-060); eksport er IKKE målt (ingen eksportlogg).`
         }));
       } else {
         sections.push(unknownControlSection("erasure", "Sletting og eksport", "erasure_requests + erasure_fingerprints (tenant-RLS)", `kunne ikke leses${failed(erasureR)}`));

@@ -535,6 +535,8 @@ export const SERVICE_ENV = {
     // WP-AUTONOMY1: eierens opprettelse/erstatning og gjenoppretting av autonomi-bindinger (`/executive/mutate`). AV som standard (kun eksakt «on»); krever JARVIS_CONTROL_AUTONOMY_REVOKE=on og er bundet til step-up-kanalbindingen
     // (gruppen `autonomy_grant`): ingen effekt uten `JARVIS_STEPUP_CHANNEL_BINDING=enforce`. Api-only, ingen hemmeligheter. Vakt: `wpautonomy1-wiring.test.ts` og `wph1-control-env.test.ts`.
     "JARVIS_CONTROL_AUTONOMY_GRANT",
+    // WP-WIRE1a: Autoritet-senteret viser den varige policy-journalen (kun lesing av lukkede felter). AV som standard (kun eksakt «on»); virker bare sammen med JARVIS_POLICY_AUDIT_SINK=db. Api-only, ingen hemmeligheter.
+    "JARVIS_CONTROL_POLICY_JOURNAL",
     // WP-D3 (UA-4 Growth, D-459): skrivehandlinger mot annonse-/analyseplattformene (plattformliste, eierens EGNE konto-/eiendoms-id-er, tillatte kreativ-verter) og eksperimentregisteret. ALLE AV som standard
     // (tom/manglende = ingen verktøy, ingen rute). Api-only (bakgrunnsflaten er read-only). Ingen hemmeligheter - kun flagg og eksakte, ikke-hemmelige id-er; credentials er vault-referansene i CONNECTOR_ENV.
     "JARVIS_GROWTH_WRITE_PLATFORMS", "JARVIS_GROWTH_WRITE_TARGETS", "JARVIS_GROWTH_CREATIVE_URL_HOSTS", "JARVIS_GROWTH_EXPERIMENTS",
@@ -546,6 +548,8 @@ export const SERVICE_ENV = {
     "JARVIS_WORKER_REGISTRY", "JARVIS_WORKER_REGISTRY_INTERVAL_MS", "JARVIS_DISK_PROBE_PATHS",
     // WP-H3 (JARVIS-060): eierens eksport av minne, slettplan og bekreftet sletting (`POST /owner/memory-data`). AV som standard; kun eksakt «on»; api-only; ingen hemmeligheter. Vakt: `wph3-memory-data-env.test.ts`.
     "JARVIS_CONTROL_CENTER_MEMORY_ERASURE",
+    // WP-WIRE1a: eksporten på den samme ruten kan leveres som Markdown-filer (`format: "markdown"`; samme data, samme eier og step-up). AV som standard; kun eksakt «on»; krever flagget over; api-only; ingen hemmeligheter. Vakt: `wpwire1a-memory-export-markdown.test.ts`.
+    "JARVIS_MEMORY_EXPORT_MARKDOWN",
     // WP-I2a (D-472, connector-SDK): den SISTE seksjonen `debt` (connector-gjeld) i Integrasjonssenteret. AV som standard (kun eksakt «on»; uten flagget er senteret uendret fra WP-H0); api-only; ingen hemmeligheter. Vakt: `wpi2a-connector-debt-section.test.ts`.
     "JARVIS_CONNECTOR_DEBT_SECTION",
     // WP-EV11 (HF2 EV-11): utfalls- og evidenslageret (rapportseksjon, nattlig føring av avgjorte vekst-eksperimenter og oppbevaring; migrasjon 285). `JARVIS_EV_OUTCOME_LEDGER` er bryteren: AV som standard, kun eksakt «on» slår på, og en ukjent verdi nekter oppstart.

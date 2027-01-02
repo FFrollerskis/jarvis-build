@@ -217,7 +217,8 @@ export class ControlCenterRegistry {
    */
   private buildOne(center: ControlCenterDefinition, identity: IdentityContext, options: ControlCenterBuildOptions = {}): Promise<ControlCenterReport> {
     // M2 (H2): en bygging for en SKYmodell (`restrictFinance`) deler aldri nøkkel med en full bygging - ellers kunne en samtidig full bygging (siden) lekke finansavledede deler til skyen, eller omvendt.
-    const key = `${center.id}\u0000${options.restrictFinance === true ? "restricted" : "full"}\u0000${identityKey(identity)}`;
+    // WP-WIRE1a: det samme gjelder svaret til eierens HTTP-rute (`ownerHttpResponse`): det kan bære seksjoner en modell aldri skal få, så det deler aldri bygging med et modellkall.
+    const key = `${center.id}\u0000${options.restrictFinance === true ? "restricted" : "full"}\u0000${options.ownerHttpResponse === true ? "owner_http" : "any"}\u0000${identityKey(identity)}`;
     const running = this.inflight.get(key);
     if (running !== undefined) return running;
     const attempt = this.buildFresh(center, identity, options);
@@ -231,7 +232,7 @@ export class ControlCenterRegistry {
     const now = this.now();
     let report: ControlCenterReport;
     try {
-      const parts: ControlCenterParts = await withTimeout(center.build({ identity, now, ...(options.restrictFinance === true ? { restrictFinance: true } : {}) }), this.buildTimeoutMs);
+      const parts: ControlCenterParts = await withTimeout(center.build({ identity, now, ...(options.restrictFinance === true ? { restrictFinance: true } : {}), ...(options.ownerHttpResponse === true ? { ownerHttpResponse: true } : {}) }), this.buildTimeoutMs);
       report = composeControlCenterReport(center, parts, now);
     } catch (err) {
       report = unknownCenterReport(center, buildFailureReason(err), now);
@@ -252,12 +253,13 @@ export class ControlCenterRegistry {
    * Oversikt over alle ti sentre: de registrerte bygges parallelt (hver fail-soft), de øvrige listes som `unregistered`. `options.withhold` (gjennomgang M2) = sentre som IKKE skal bygges for denne mottakeren
    * (en skymodell får ikke finans): de leses ikke engang, og oversikten sier rett ut at de er holdt tilbake.
    */
-  async overview(identity: IdentityContext, options: { withhold?: readonly ControlCenterId[]; restrictFinance?: boolean } = {}): Promise<ControlCenterOverview> {
+  async overview(identity: IdentityContext, options: { withhold?: readonly ControlCenterId[]; restrictFinance?: boolean; ownerHttpResponse?: boolean } = {}): Promise<ControlCenterOverview> {
     this.assertAuthorized(identity);
     const withhold = new Set<string>(options.withhold ?? []);
     const registered = this.list();
     const visible = registered.filter((c) => !withhold.has(c.id));
-    const reports = await Promise.all(visible.map((c) => this.buildOne(this.centers.get(c.id) as ControlCenterDefinition, identity, options.restrictFinance === true ? { restrictFinance: true } : {})));
+    const build: ControlCenterBuildOptions = { ...(options.restrictFinance === true ? { restrictFinance: true } : {}), ...(options.ownerHttpResponse === true ? { ownerHttpResponse: true } : {}) };
+    const reports = await Promise.all(visible.map((c) => this.buildOne(this.centers.get(c.id) as ControlCenterDefinition, identity, build)));
     return composeControlCenterOverview(
       reports.map((r, i) => summarizeControlCenter(r, (visible[i] as RegisteredControlCenter).description_no)),
       this.now(),
