@@ -4,7 +4,7 @@ import { containsSecret } from "@jarvis/core";
 import type { BudgetCaps, EvChangeClass } from "../constitution.ts";
 import { isChangeKind, minimumClassForKind, type ChangeKind } from "./change-kind.ts";
 import { classRank } from "./common.ts";
-import { decideRelease, needsCanary, NEXT_STAGE, type DeployUsage, type ReleaseStage, type SystemSignals } from "./release-gate.ts";
+import { changeFreeze, decideRelease, needsCanary, NEXT_STAGE, type DeployUsage, type ReleaseStage, type SystemSignals } from "./release-gate.ts";
 
 /**
  * WP-EV8 del a (HF2 §15): utgivelsesregisterets RENE regler (ingen database, ingen klokke, ingen miljø). `decideRelease` er den eneste regelmotoren for freeze, budsjett, review, eval, typegulv og rekkefølge;
@@ -265,4 +265,51 @@ export function decideAdvance(f: AdvanceFacts): AdvanceDecision {
   }
   if (!f.evals.ok) reasons.push(f.evals.code);
   return { allowed: reasons.length === 0, from: f.stage, target, needs_canary: verdict.needs_canary, reasons };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+// Utrulling (WP-EV8 del b): vurderingen utføreren på verten må bestå FØR den rører containere. Reglene bor her, aldri i `ops/release`.
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------
+export interface DeployFacts {
+  readonly change_class: ReleaseClass;
+  /** Trinnet utgivelsen står i nå. */
+  readonly release_stage: ReleaseStage;
+  /** Trinnet eieren vil rulle ut til. */
+  readonly deploy_stage: ReleaseStage;
+  readonly rolled_back: boolean;
+  readonly abandoned: boolean;
+  readonly latest_health: ReleaseHealth | null;
+  /** Finnes en frisk last-known-good (annen commit enn kandidaten)? */
+  readonly lkg_stored: boolean;
+  readonly signals: SystemSignals;
+  readonly constitution: ConstitutionFact;
+  /** Forbruket MED denne utrullingen lagt til; auto-merge-tallet teller ikke utgivelsen selv. */
+  readonly usage_after: DeployUsage;
+  readonly evals: EvalFact;
+  readonly review_attested: boolean;
+}
+
+/** Innenfor grensen etter tillegget (`<=` for utrullinger, `<` for andre utgivelser i auto-merge). NaN/negativt/uendelig er aldri innenfor. */
+const measured = (used: number, limit: number): boolean => Number.isFinite(used) && Number.isFinite(limit) && used >= 0;
+
+export function decideDeploy(f: DeployFacts): { readonly allowed: boolean; readonly reasons: string[] } {
+  const reasons: string[] = [];
+  if (!DEPLOYING_STAGES.includes(f.deploy_stage)) reasons.push("deploy_stage_not_supported");
+  else if (f.release_stage !== f.deploy_stage) reasons.push("deploy_stage_not_authorized");
+  if (f.rolled_back !== false) reasons.push("release_rolled_back");
+  if (f.abandoned !== false) reasons.push("release_abandoned");
+  if (classRank(f.change_class) >= classRank("E2")) reasons.push("approval_flow_not_wired");
+  if (f.change_class !== "E0" && f.review_attested !== true) reasons.push("independent_review_missing");
+  const freeze = changeFreeze(f.signals);
+  if (freeze.frozen) reasons.push(...freeze.reasons.map((x) => `freeze:${x}`));
+  if (f.constitution.verified !== true) reasons.push("freeze:constitution_unverified");
+  const caps = f.constitution.verified ? f.constitution.caps : UNKNOWN_CAPS;
+  const { deploys_today, deploys_this_hour, auto_merges_today } = f.usage_after;
+  if (!(measured(deploys_today, caps.max_deploys_per_day) && deploys_today <= caps.max_deploys_per_day)) reasons.push("deploy_budget_exhausted");
+  if (!(measured(deploys_this_hour, caps.max_deploys_per_hour) && deploys_this_hour <= caps.max_deploys_per_hour)) reasons.push("deploy_hour_budget_exhausted");
+  if (f.change_class === "E1" && !(measured(auto_merges_today, caps.max_auto_merges_per_day) && auto_merges_today < caps.max_auto_merges_per_day)) reasons.push("auto_merge_budget_exhausted");
+  if (!f.evals.ok) reasons.push("evals_not_passed", f.evals.code);
+  if (f.latest_health !== null && f.latest_health !== "healthy") reasons.push("release_unhealthy");
+  if (f.lkg_stored !== true) reasons.push("last_known_good_missing");
+  return { allowed: reasons.length === 0, reasons };
 }

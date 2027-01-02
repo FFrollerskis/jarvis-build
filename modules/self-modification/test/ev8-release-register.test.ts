@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  CHANGE_KINDS, KIND_MINIMUM_CLASS, computeDeployUsage, decideAdvance, decidePlan, earlierReleaseProblems, evidenceText, isDeployAuthorized, isOpenRelease, isReviewRef, manifestDigest, manifestProblems, releaseEventHash,
+  CHANGE_KINDS, KIND_MINIMUM_CLASS, computeDeployUsage, decideAdvance, decideDeploy, decidePlan, earlierReleaseProblems, evidenceText, isDeployAuthorized, isOpenRelease, isReviewRef, manifestDigest, manifestProblems, releaseEventHash,
   utcDayStart, utcHourStart, MAX_EVIDENCE_CHARS, MIN_CANDIDATE_QUALITY, NEXT_STAGE, RELEASE_STAGES,
-  needsCanary, type AdvanceFacts, type BudgetEvent, type ChangeKind, type EarlierRelease, type EvChangeClass, type ReleaseClass, type ReleaseStage, type SystemSignals
+  needsCanary, type AdvanceFacts, type BudgetEvent, type ChangeKind, type DeployFacts, type EarlierRelease, type EvChangeClass, type ReleaseClass, type ReleaseStage, type SystemSignals
 } from "../src/index.ts";
 
 /** WP-EV8 del a: de rene reglene i utgivelsesregisteret (ingen database). Hver avvisningsårsak har en egen, positiv OG negativ kontroll. */
@@ -118,6 +118,62 @@ describe("decideAdvance: trinnrekkefølgen og kravene per klasse", () => {
     }
     expect(reasons({ stage: "canary" })).toEqual([]); // E0 konfig krever ingen canary-evidens
     expect(reasons({ change_class: "E1", kind: "prompt", review_attested: true, stage: "staging" })).toEqual([]); // kravet gjelder overgangen til `full`
+  });
+});
+
+describe("decideDeploy: porten foran utføreren (del b)", () => {
+  const deployFacts = (over: Partial<DeployFacts> = {}): DeployFacts => ({
+    change_class: "E0", release_stage: "canary", deploy_stage: "canary", rolled_back: false, abandoned: false, latest_health: null, lkg_stored: true, signals: CLEAN,
+    constitution: { verified: true, version: 1, digest: "d".repeat(64), caps: CAPS }, usage_after: { deploys_today: 1, deploys_this_hour: 1, auto_merges_today: 0 },
+    evals: { ok: true, comparison_id: `evc_${"1".repeat(32)}` }, review_attested: false, ...over
+  });
+  const why = (over: Partial<DeployFacts> = {}): string[] => decideDeploy(deployFacts(over)).reasons;
+
+  it("alt i orden: kun det autoriserte trinnet canary eller full", () => {
+    expect(decideDeploy(deployFacts())).toEqual({ allowed: true, reasons: [] });
+    expect(why({ release_stage: "full", deploy_stage: "full" })).toEqual([]);
+    expect(why({ release_stage: "staging", deploy_stage: "staging" })).toEqual(["deploy_stage_not_supported"]);
+    expect(why({ release_stage: "shadow", deploy_stage: "shadow" })).toEqual(["deploy_stage_not_supported"]);
+    expect(why({ release_stage: "canary", deploy_stage: "full" })).toEqual(["deploy_stage_not_authorized"]);
+    expect(why({ release_stage: "full", deploy_stage: "canary" })).toEqual(["deploy_stage_not_authorized"]);
+    expect(why({ release_stage: "staging", deploy_stage: "canary" })).toEqual(["deploy_stage_not_authorized"]);
+  });
+
+  it("tilbakerullet, forlatt, E2, manglende review over E0 og dårlig helsedom stopper", () => {
+    expect(why({ rolled_back: true })).toEqual(["release_rolled_back"]);
+    expect(why({ abandoned: true })).toEqual(["release_abandoned"]);
+    expect(why({ change_class: "E2", review_attested: true })).toEqual(["approval_flow_not_wired"]);
+    expect(why({ change_class: "E1" })).toEqual(["independent_review_missing"]);
+    expect(why({ change_class: "E1", review_attested: true })).toEqual([]);
+    expect(why({ latest_health: "unhealthy" })).toEqual(["release_unhealthy"]);
+    expect(why({ latest_health: "unknown" })).toEqual(["release_unhealthy"]);
+    expect(why({ latest_health: "healthy" })).toEqual([]);
+  });
+
+  it("frys: hvert signal og uverifisert konstitusjon blokkerer (ukjent = frys)", () => {
+    expect(why({ signals: { ...CLEAN, incident_open: true } })).toEqual(["freeze:incident_open"]);
+    expect(why({ signals: { ...CLEAN, kill_switch_active: null } })).toEqual(["freeze:kill_switch_unknown"]);
+    expect(why({ signals: { ...CLEAN, slo_breaches: 2 } })).toEqual(["freeze:slo_breached"]);
+    expect(why({ signals: { ...CLEAN, observability_ok: false } })).toEqual(["freeze:observability_missing"]);
+    expect(why({ constitution: { verified: false, code: "constitution_unsigned" } })).toEqual(["freeze:constitution_unverified", "deploy_budget_exhausted", "deploy_hour_budget_exhausted"]);
+  });
+
+  it("budsjettet etter tillegget: nøyaktig på grensen er lov, over er ikke; ikke-endelig eller negativt er aldri innenfor", () => {
+    expect(why({ usage_after: { deploys_today: 3, deploys_this_hour: 1, auto_merges_today: 0 } })).toEqual([]);
+    expect(why({ usage_after: { deploys_today: 4, deploys_this_hour: 1, auto_merges_today: 0 } })).toEqual(["deploy_budget_exhausted"]);
+    expect(why({ usage_after: { deploys_today: 2, deploys_this_hour: 2, auto_merges_today: 0 } })).toEqual(["deploy_hour_budget_exhausted"]);
+    expect(why({ usage_after: { deploys_today: Number.NaN, deploys_this_hour: 1, auto_merges_today: 0 } })).toEqual(["deploy_budget_exhausted"]);
+    expect(why({ usage_after: { deploys_today: 1, deploys_this_hour: -1, auto_merges_today: 0 } })).toEqual(["deploy_hour_budget_exhausted"]);
+    expect(why({ constitution: { verified: true, version: 1, digest: "d".repeat(64), caps: { ...CAPS, max_deploys_per_hour: 0 } } })).toEqual(["deploy_hour_budget_exhausted"]);
+    const e1 = { change_class: "E1" as const, review_attested: true };
+    expect(why({ ...e1, usage_after: { deploys_today: 1, deploys_this_hour: 1, auto_merges_today: 4 } })).toEqual([]);
+    expect(why({ ...e1, usage_after: { deploys_today: 1, deploys_this_hour: 1, auto_merges_today: 5 } })).toEqual(["auto_merge_budget_exhausted"]);
+    expect(why({ usage_after: { deploys_today: 1, deploys_this_hour: 1, auto_merges_today: 99 } })).toEqual([]); // E0 har ingen auto-merge-grense
+  });
+
+  it("uten eval-evidens eller last-known-good går ingenting ut", () => {
+    expect(why({ evals: { ok: false, code: "eval_sha_has_failed_comparison" } })).toEqual(["evals_not_passed", "eval_sha_has_failed_comparison"]);
+    expect(why({ lkg_stored: false })).toEqual(["last_known_good_missing"]);
   });
 });
 

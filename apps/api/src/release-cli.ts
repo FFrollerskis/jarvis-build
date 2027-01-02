@@ -3,9 +3,9 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import type { SloReport } from "@jarvis/executive";
 import {
-  CHANGE_KINDS, EVAL_ATTESTATION_NOTE_NO, LKG_ATTESTED_NOTE_NO, ROLLBACK_REASONS, RELEASE_HEALTH, abandonBlock, assessAdvance, assessManifest, decidePlan, earlierReleaseProblems, earlierReleases, getRelease,
-  isDeployAuthorized, isEvalComparisonId, isGitSha, isReleaseId, isReviewRef, manifestProblems, releaseHistory, releaseSchemaPresent,
-  type AdvanceAssessment, type AdvanceInput, type ManifestContent, type ReleaseHealth, type ReleaseStage
+  CHANGE_KINDS, EVAL_ATTESTATION_NOTE_NO, LKG_ATTESTED_NOTE_NO, ROLLBACK_REASONS, RELEASE_HEALTH, abandonBlock, assessAdvance, assessDeploy, assessManifest, currentLkg, decidePlan, earlierReleaseProblems, earlierReleases, getRelease,
+  isDeployAuthorized, isEvalComparisonId, isGitSha, isReleaseId, isReviewRef, manifestProblems, releaseHistory, releaseSchemaPresent, verifyReleaseChain,
+  type AdvanceAssessment, type AdvanceInput, type LkgManifest, type ManifestContent, type ReleaseHealth, type ReleaseStage
 } from "@jarvis/self-modification";
 import { writeAbandon, writeAdvance, writeDeploy, writeManifest, writePlan, writeRefusedPlan, writeRollback, type ReleaseActor } from "@jarvis/self-modification/release-writer";
 import { terminalSafe } from "./device-trust-cli.ts";
@@ -14,11 +14,15 @@ import { createReleasePlaneView, type ReleasePlaneView } from "./release-view.ts
 
 /**
  * WP-EV8 del a (HF2 §15): EIER-CLI for utgivelsesregisteret, skilt fra prosess-inngangen (`release-main.ts`) slik at den kan testes uten å starte en prosess. Dette er den ENESTE skriveveien til registeret:
- * ingen HTTP-rute, ingen modellverktøy og ingen jobb i api eller worker (`check:containment`). Ingenting her utfører, deployer eller ruller tilbake noe (selvendring er frosset, D-397; utføreren er del b).
+ * ingen HTTP-rute, ingen modellverktøy og ingen jobb i api eller worker (`check:containment`). Ingenting her utfører, deployer eller ruller tilbake noe (selvendring er frosset, D-397); utføreren er den
+ * eierkjørte kommandoen i `ops/release/` (del b), som kun bruker CLI-en under.
  * Lesing går med RUNTIME-rollen; kun en bekreftet skriving åpner en admin-forbindelse (runtime har bare SELECT på release-tabellene).
  *
  * Kommandoer:
  *   status                                                                                                   les: flagget, frys, budsjett, last-known-good, kjeden og siste utgivelser
+ *   lkg       [--release <id>]                                                                               les (én JSON-linje): last-known-good; med --release: den som ikke er utgivelsens egen commit
+ *   preflight --release <id> --stage canary|full [--confirm <tenant_id>]                                     les (én JSON-linje): får utføreren rulle ut NÅ? Nektes med flagget av; exit 3 ved avslag.
+ *                                                                                                             --confirm skriver ingenting, men stanser en feil tenant-id før noe annet gjøres
  *   plan    --sha <40 hex> --class E0|E1|E2 --kind <type> [--confirm <tenant_id>]                            ny utgivelse i `shadow` (E3 avvises; klassen kan ikke ligge under typens gulv eller en tidligere
  *                                                                                                             utgivelse av samme commit; ingen annen utgivelse av commiten kan stå åpen)
  *   advance --release <id> --to staging|canary|full [--eval <evc_…>] [--review <referanse>] [--confirm <tenant_id>]
@@ -57,13 +61,18 @@ export const MAX_MANIFEST_BYTES = 65_536;
 class UsageError extends Error {}
 
 interface Parsed {
-  readonly command: "status" | "plan" | "advance" | "record-deploy" | "record-rollback" | "record-abandon" | "record-manifest";
+  readonly command: "status" | "lkg" | "preflight" | "plan" | "advance" | "record-deploy" | "record-rollback" | "record-abandon" | "record-manifest";
   readonly flags: ReadonlyMap<string, string>;
   readonly switches: ReadonlySet<string>;
 }
 
+/** Kommandoene som aldri skriver og derfor virker med flagget av (rollback må kunne finne LKG selv om flagget er slått av). `preflight` er en port foran en skriving og nektes med flagget av. */
+const READ_ONLY: readonly Parsed["command"][] = Object.freeze(["status", "lkg"]);
+
 const SPECS: Readonly<Record<Parsed["command"], { flags: readonly string[]; required: readonly string[]; switches: readonly string[] }>> = {
   status: { flags: [], required: [], switches: [] },
+  lkg: { flags: ["release"], required: [], switches: [] },
+  preflight: { flags: ["release", "stage", "confirm"], required: ["release", "stage"], switches: [] },
   plan: { flags: ["sha", "class", "kind", "confirm"], required: ["sha", "class", "kind"], switches: [] },
   advance: { flags: ["release", "to", "eval", "review", "confirm"], required: ["release", "to"], switches: [] },
   "record-deploy": { flags: ["release", "stage", "confirm"], required: ["release", "stage"], switches: [] },
@@ -80,7 +89,7 @@ function parse(argv: readonly string[]): Parsed {
     rest = rest.slice(1);
   }
   const spec = Object.hasOwn(SPECS, command) ? SPECS[command as Parsed["command"]] : undefined;
-  if (spec === undefined) throw new UsageError("ukjent kommando (status | plan | advance | record deploy|rollback|abandon|manifest)");
+  if (spec === undefined) throw new UsageError("ukjent kommando (status | lkg | preflight | plan | advance | record deploy|rollback|abandon|manifest)");
   const flags = new Map<string, string>();
   const switches = new Set<string>();
   for (let i = 0; i < rest.length; i++) {
@@ -156,6 +165,13 @@ async function readManifest(p: Parsed, ctx: ReleaseCliContext): Promise<Manifest
 
 const short = (sha: string): string => sha.slice(0, 12);
 
+/** Maskinlesbar LKG til utføreren: kun id-er, hasher og tidspunkt (image-id-er og konfig-hash er ikke hemmeligheter). */
+const lkgJson = (lkg: LkgManifest | null): Record<string, unknown> | null =>
+  lkg === null ? null : {
+    release_id: lkg.release_id, git_sha: lkg.git_sha, images: lkg.images, config_hash: lkg.config_hash, migration_head: lkg.migration_head,
+    recorded_at: lkg.recorded_at.toISOString(), attested_only: lkg.release_id === null, manual_baseline: lkg.manual_baseline
+  };
+
 function statusLines(flag: "on" | "off", view: ReleasePlaneView): string[] {
   const lines = [`utgivelsesplanet: flagget ${RELEASE_PLANE_FLAG} er ${flag === "on" ? "på" : "av"}`];
   lines.push(view.schema_present ? "migrasjon 288: kjørt" : "migrasjon 288: IKKE kjørt (ingenting kan registreres)");
@@ -207,8 +223,7 @@ export async function runReleaseCli(argv: readonly string[], ctx: ReleaseCliCont
       err(`ugyldig verdi for ${RELEASE_PLANE_FLAG} («on», «off», eller usatt/tom = av): release_plane_flag_invalid`);
       return 2;
     }
-    const writes = p.command !== "status";
-    if (writes && flag === "off") {
+    if (!READ_ONLY.includes(p.command) && flag === "off") {
       err(`utgivelsesplanet er av (${RELEASE_PLANE_FLAG} er ikke «on»): release_plane_off`);
       return 3;
     }
@@ -238,6 +253,34 @@ export async function runReleaseCli(argv: readonly string[], ctx: ReleaseCliCont
     };
 
     switch (p.command) {
+      case "lkg": {
+        const releaseId = p.flags.get("release");
+        const run = releaseId === undefined ? null : await getRelease(ctx.pool, releaseId);
+        if (releaseId !== undefined && run === null) return refused(["release_unknown"]);
+        const [lkg, chain] = await Promise.all([currentLkg(ctx.pool, run?.git_sha ?? null), verifyReleaseChain(ctx.pool)]);
+        out(JSON.stringify({ msg: "release_lkg", release: run === null ? null : { release_id: run.release_id, git_sha: run.git_sha, stage: run.stage }, chain_ok: chain.ok, lkg: lkgJson(lkg) }));
+        return 0;
+      }
+      case "preflight": {
+        const releaseId = p.flags.get("release")!;
+        const stage = p.flags.get("stage") as ReleaseStage;
+        const run = await getRelease(ctx.pool, releaseId);
+        if (run === null) return refused(["release_unknown"]);
+        const [signals, constitution, evals] = await Promise.all([
+          collectReleaseSignals({ pool: ctx.pool, tenantId: ctx.owner.tenant_id, slo: ctx.slo, killSwitchActive: ctx.killSwitchActive }),
+          loadReleaseConstitution(ctx.env, ctx.configDir),
+          readEvalFact(ctx.pool, ctx.owner.tenant_id, run.eval_comparison_id, run.git_sha)
+        ]);
+        const a = await assessDeploy(ctx.pool, run, { signals, constitution, evals, deploy_stage: stage });
+        out(JSON.stringify({
+          msg: "release_preflight", release_id: run.release_id, git_sha: run.git_sha, change_class: run.change_class, kind: run.kind, release_stage: run.stage, deploy_stage: stage,
+          allowed: a.allowed, reasons: a.reasons, lkg: lkgJson(a.lkg),
+          budget: constitution.verified
+            ? { deploys_this_hour: a.usage_after.deploys_this_hour, max_per_hour: constitution.caps.max_deploys_per_hour, deploys_today: a.usage_after.deploys_today, max_per_day: constitution.caps.max_deploys_per_day }
+            : null
+        }));
+        return a.allowed ? 0 : 3;
+      }
       case "plan": {
         const raw = { git_sha: p.flags.get("sha")!, change_class: p.flags.get("class")!, kind: p.flags.get("kind")! };
         const decision = decidePlan(raw);

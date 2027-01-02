@@ -1,0 +1,223 @@
+import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { SloReport } from "@jarvis/executive";
+import { canonicalizeManifest, publicKeyFingerprint } from "@jarvis/self-modification";
+import { draftManifest } from "../../../modules/self-modification/test/ev0-draft-fixture.ts";
+import { runReleaseCli, type ReleaseCliContext } from "../src/release-cli.ts";
+import { seedTenants, startH0Db, type H0Db } from "./support/h0-db.ts";
+
+/**
+ * WP-EV8 del b: de to lese-kommandoene utføreren bruker (`lkg` og `preflight`) mot ekte Postgres (alle migrasjoner, lesing som app-rollen, skriving som admin). Utføreren selv testes i
+ * `ev8b-release-exec-flow-db.test.ts`.
+ */
+let db: H0Db;
+const T = "tenant-ev8bp";
+const P = "person-ev8bp";
+const BASE = "b".repeat(40);
+const CAND = "c".repeat(40);
+const IMAGES = { api: `sha256:${"4".repeat(64)}`, worker: `sha256:${"5".repeat(64)}` };
+const MANIFEST = JSON.stringify({ images: IMAGES, config_hash: "6".repeat(64), migration_head: "288_release_plane.sql" });
+const FLAGS = { JARVIS_EV_RELEASE_PLANE: "on" };
+
+let constitution: { dir: string; env: Record<string, string> };
+let killSwitch = false;
+
+async function signedConstitution(caps: { max_deploys_per_day: number; max_deploys_per_hour: number; max_auto_merges_per_day: number }): Promise<{ dir: string; env: Record<string, string> }> {
+  const dir = await mkdtemp(join(tmpdir(), "jarvis-ev8bp-const-"));
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const manifest = draftManifest();
+  Object.assign(manifest["budget_caps"] as Record<string, unknown>, caps);
+  await writeFile(join(dir, "constitution.v1.json"), JSON.stringify(manifest));
+  await writeFile(join(dir, "constitution.v1.sig"), sign(null, Buffer.from(canonicalizeManifest(manifest), "utf8"), privateKey).toString("base64"));
+  await writeFile(join(dir, "constitution.pub.pem"), publicKey.export({ type: "spki", format: "pem" }).toString());
+  return { dir, env: { JARVIS_CONSTITUTION_PUBKEY_SHA256: publicKeyFingerprint(publicKey) } };
+}
+
+const slo = async (): Promise<SloReport> => ({ slos: [{ id: "s0", status: "OK" }] }) as unknown as SloReport;
+
+interface Run { code: number; out: string[]; err: string[]; json: () => Record<string, unknown> }
+async function cli(argv: string[], over: { env?: Record<string, string>; stdin?: string; configDir?: string } = {}): Promise<Run> {
+  const out: string[] = [];
+  const err: string[] = [];
+  const ctx: ReleaseCliContext = {
+    owner: { owner_person_id: P, tenant_id: T },
+    pool: db.appPool,
+    adminPool: () => db.adminPool,
+    env: over.env ?? { ...constitution.env, ...FLAGS },
+    configDir: over.configDir ?? constitution.dir,
+    slo,
+    killSwitchActive: async () => killSwitch,
+    io: { out: (line) => out.push(line), err: (line) => err.push(line) },
+    readFile: () => { throw new Error("ingen fil i testen"); },
+    readStdin: async () => over.stdin ?? ""
+  };
+  const code = await runReleaseCli(argv, ctx);
+  return { code, out, err, json: () => JSON.parse(out[0]!) as Record<string, unknown> };
+}
+
+async function seedComparison(sha: string): Promise<string> {
+  const digest = "9".repeat(64);
+  await db.adminPool.query(
+    `INSERT INTO eval_suite_versions (tenant_id, memory_space_id, suite_id, suite_version, members, suite_digest, change_kind, changed_task_key, weakenings, weakening_approved, actor_person_id, session_id, source)
+     VALUES ($1, 'project', 'golden', 1, '[]'::jsonb, $2, 'task_added', 't1', '[]'::jsonb, false, $3, 's-ev8bp', 'owner_tool') ON CONFLICT DO NOTHING`,
+    [T, digest, P]
+  );
+  const run = async (requestId: string): Promise<string> => {
+    const runId = `evr_${randomBytes(16).toString("hex")}`;
+    await db.adminPool.query(
+      `INSERT INTO eval_runs (tenant_id, memory_space_id, run_id, request_id, suite_id, suite_version, suite_digest, subject_kind, provider, model, locality, paid, max_tokens, members, status, actor_person_id, session_id, source)
+       VALUES ($1, 'project', $2, $3, 'golden', 1, $4, 'model', 'local_llm', 'modell', 'local', false, 16, '[]'::jsonb, 'completed', $5, 's-ev8bp', 'owner_tool')`,
+      [T, runId, requestId, digest, P]
+    );
+    return runId;
+  };
+  const current = await run(`base-${randomBytes(4).toString("hex")}-run`);
+  const candidate = await run(`rel:${sha}:${randomBytes(4).toString("hex")}`);
+  const comparisonId = `evc_${randomBytes(16).toString("hex")}`;
+  await db.adminPool.query(
+    `INSERT INTO eval_comparisons (tenant_id, memory_space_id, comparison_id, current_run_id, candidate_run_id, candidate_author, seed, pairs, choices, conclusion, summary, judged_by, judged_at, actor_person_id, session_id, source)
+     VALUES ($1, 'project', $2, $3, $4, 'external', $5, '[{"task_key":"t1"}]'::jsonb, '[]'::jsonb, 'pass', $6::jsonb, $7, now(), $7, 's-ev8bp', 'owner_tool')`,
+    [T, comparisonId, current, candidate, "0".repeat(32), JSON.stringify({ candidate_metrics: { quality: 0.95 } }), P]
+  );
+  return comparisonId;
+}
+
+const confirm = ["--confirm", T];
+const ok = async (argv: string[], stdin?: string): Promise<Run> => {
+  const r = await cli(argv, stdin === undefined ? {} : { stdin });
+  expect(r.code, `${argv.join(" ")}\n${r.out.join("\n")}\n${r.err.join("\n")}`).toBe(0);
+  return r;
+};
+const baseline = (): Promise<Run> => ok(["record", "manifest", "--sha", BASE, "--health", "healthy", "--lkg", "--manifest-stdin", ...confirm], MANIFEST);
+async function plan(sha: string, cls = "E0", kind = "config"): Promise<string> {
+  const r = await ok(["plan", "--sha", sha, "--class", cls, "--kind", kind, ...confirm]);
+  return /utgivelse ([0-9a-f-]{36})/.exec(r.out.join("\n"))![1]!;
+}
+const advance = (id: string, to: string, evalId?: string): Promise<Run> => ok(["advance", "--release", id, "--to", to, ...(evalId ? ["--eval", evalId] : []), "--review", "pr-1", ...confirm]);
+/** Baseline + utgivelse av CAND fremme i `canary`. */
+async function inCanary(cls = "E0", kind = "config"): Promise<string> {
+  await baseline();
+  const id = await plan(CAND, cls, kind);
+  await advance(id, "staging", await seedComparison(CAND));
+  await advance(id, "canary");
+  return id;
+}
+const preflight = (id: string, stage = "canary", extra: string[] = []): Promise<Run> => cli(["preflight", "--release", id, "--stage", stage, ...extra]);
+const reasonsOf = (r: Run): string[] => r.json()["reasons"] as string[];
+const rowCount = async (): Promise<number> => (await db.adminPool.query("SELECT (SELECT count(*) FROM release_events)::int + (SELECT count(*) FROM release_runs)::int + (SELECT count(*) FROM release_manifests)::int AS n")).rows[0].n as number;
+
+beforeAll(async () => {
+  db = await startH0Db("ev8bp");
+  await seedTenants(db.adminPool, [{ tenant_id: T, person_id: P }]);
+  // Høyeste grenser konstitusjonen tillater (`BUDGET_HARD_CEILINGS`).
+  constitution = await signedConstitution({ max_deploys_per_day: 10, max_deploys_per_hour: 3, max_auto_merges_per_day: 20 });
+}, 420_000);
+
+afterAll(async () => {
+  await db?.stop();
+}, 120_000);
+
+beforeEach(async () => {
+  killSwitch = false;
+  await db.adminPool.query("DELETE FROM incidents");
+  for (const table of ["release_events", "release_manifests", "release_runs"]) await db.adminPool.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
+  await db.adminPool.query("TRUNCATE release_events, release_manifests, release_runs RESTART IDENTITY CASCADE");
+  for (const table of ["release_events", "release_manifests", "release_runs"]) await db.adminPool.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
+});
+
+describe("lese-kommandoene utføreren bruker", () => {
+  it("flagget av: `lkg` virker (rollback må kunne finne den), `preflight` nektes uten å lese noe, og ingenting skrives", async () => {
+    const off = { ...constitution.env };
+    const lkg = await cli(["lkg"], { env: off });
+    expect(lkg.code).toBe(0);
+    expect(lkg.json()).toEqual({ msg: "release_lkg", release: null, chain_ok: true, lkg: null });
+    const refused = await cli(["preflight", "--release", "11111111-1111-1111-1111-111111111111", "--stage", "canary"], { env: off });
+    expect(refused.code).toBe(3);
+    expect(refused.err.join()).toContain("release_plane_off");
+    expect(refused.out).toEqual([]);
+    expect(await rowCount()).toBe(0);
+  });
+
+  it("bruksfeil og ukjent utgivelse: exit 2 eller 3, ingen skriving", async () => {
+    for (const argv of [["preflight"], ["preflight", "--release", "x", "--stage", "canary"], ["preflight", "--release", "11111111-1111-1111-1111-111111111111", "--stage", "shadow"], ["lkg", "--release", "x"], ["lkg", "--stage", "canary"]]) {
+      expect((await cli(argv)).code, argv.join(" ")).toBe(2);
+    }
+    const unknown = await preflight("11111111-1111-1111-1111-111111111111");
+    expect(unknown.code).toBe(3);
+    expect(unknown.err.join()).toContain("release_unknown");
+    const wrong = await preflight("11111111-1111-1111-1111-111111111111", "canary", ["--confirm", "feil-tenant"]);
+    expect(wrong.code).toBe(2);
+    expect(await rowCount()).toBe(0);
+  });
+
+  it("baseline + canary: preflight tillater nøyaktig `canary`, viser LKG med konfig-hash og migrasjonshode, og skriver ingenting", async () => {
+    const id = await inCanary();
+    const before = await rowCount();
+    const r = await preflight(id);
+    expect(r.code, r.out.join()).toBe(0);
+    expect(r.out).toHaveLength(1);
+    expect(r.json()).toMatchObject({
+      msg: "release_preflight", release_id: id, git_sha: CAND, change_class: "E0", release_stage: "canary", deploy_stage: "canary", allowed: true, reasons: [],
+      lkg: { git_sha: BASE, release_id: null, images: IMAGES, config_hash: "6".repeat(64), migration_head: "288_release_plane.sql", attested_only: true },
+      budget: { deploys_this_hour: 1, max_per_hour: 3 }
+    });
+    expect(reasonsOf(await preflight(id, "full"))).toEqual(["deploy_stage_not_authorized"]);
+    expect((await preflight(id, "full")).code).toBe(3);
+    expect(await rowCount()).toBe(before);
+  });
+
+  it("frys og hendelser: kill switch og åpen hendelse gir avslag med årsak", async () => {
+    const id = await inCanary();
+    killSwitch = true;
+    expect(reasonsOf(await preflight(id))).toEqual(["freeze:kill_switch_active"]);
+    killSwitch = false;
+    await db.adminPool.query("INSERT INTO incidents (incident_id, tenant_id, memory_space_id, title, status) VALUES ('inc-ev8bp', $1, 'business', 't', 'diagnosing')", [T]);
+    expect(reasonsOf(await preflight(id))).toEqual(["freeze:incident_open"]);
+  });
+
+  it("budsjettet: en autorisasjon og dens første utrulling teller én gang; en ny utrulling av samme trinn nektes når timegrensen er 1", async () => {
+    const tight = await signedConstitution({ max_deploys_per_day: 10, max_deploys_per_hour: 1, max_auto_merges_per_day: 20 });
+    const previous = constitution;
+    constitution = tight;
+    try {
+      const id = await inCanary();
+      expect((await preflight(id)).code).toBe(0);
+      await ok(["record", "deploy", "--release", id, "--stage", "canary", ...confirm]);
+      const again = await preflight(id);
+      expect(again.code).toBe(3);
+      expect(reasonsOf(again)).toEqual(["deploy_hour_budget_exhausted"]);
+    } finally {
+      constitution = previous;
+    }
+  });
+
+  it("usignert konstitusjon, tilbakerullet utgivelse og ødelagt kjede gir avslag", async () => {
+    const id = await inCanary();
+    const unsigned = await cli(["preflight", "--release", id, "--stage", "canary"], { env: { ...FLAGS } });
+    expect(unsigned.json()["budget"]).toBeNull();
+    expect(unsigned.json()["reasons"]).toContain("freeze:constitution_unverified");
+    await ok(["record", "rollback", "--release", id, "--reason", "owner_decision", ...confirm]);
+    expect(reasonsOf(await preflight(id))).toContain("release_rolled_back");
+    await db.adminPool.query("ALTER TABLE release_events DISABLE TRIGGER release_events_no_update_delete");
+    await db.adminPool.query("UPDATE release_events SET evidence = '{\"tuklet\":1}' WHERE seq = 2");
+    await db.adminPool.query("ALTER TABLE release_events ENABLE TRIGGER release_events_no_update_delete");
+    const broken = await preflight(id);
+    expect(reasonsOf(broken)).toContain("register_chain_broken");
+    expect((await cli(["lkg"])).json()["chain_ok"]).toBe(false);
+  });
+
+  it("`lkg --release` utelater utgivelsens egen commit (rollback-målet), `lkg` gir den nyeste", async () => {
+    const id = await inCanary();
+    await ok(["record", "deploy", "--release", id, "--stage", "canary", ...confirm]);
+    await ok(["record", "manifest", "--sha", CAND, "--release", id, "--health", "healthy", "--manifest-stdin", ...confirm], MANIFEST);
+    await advance(id, "full");
+    await ok(["record", "deploy", "--release", id, "--stage", "full", ...confirm]);
+    await ok(["record", "manifest", "--sha", CAND, "--release", id, "--health", "healthy", "--lkg", "--manifest-stdin", ...confirm], MANIFEST);
+    expect((await cli(["lkg"])).json()).toMatchObject({ lkg: { git_sha: CAND, release_id: id, attested_only: false } });
+    expect((await cli(["lkg", "--release", id])).json()).toMatchObject({ release: { git_sha: CAND, stage: "full" }, lkg: { git_sha: BASE } });
+    expect(await preflight(id, "full").then(reasonsOf)).not.toContain("last_known_good_missing");
+  });
+});

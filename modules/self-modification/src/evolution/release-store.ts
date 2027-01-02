@@ -1,7 +1,7 @@
 import type pg from "pg";
 import type { ChangeKind } from "./change-kind.ts";
 import type { DeployUsage, ReleaseStage, SystemSignals } from "./release-gate.ts";
-import { computeDeployUsage, decideAdvance, isReviewRef, manifestDigest, releaseEventHash, utcDayStart, type AdvanceDecision, type BudgetEvent, type ConstitutionFact, type EarlierRelease, type EvalFact, type ReleaseClass, type ReleaseEventType, type ReleaseHealth } from "./release-register.ts";
+import { computeDeployUsage, decideAdvance, decideDeploy, isReviewRef, manifestDigest, releaseEventHash, utcDayStart, type AdvanceDecision, type BudgetEvent, type ConstitutionFact, type EarlierRelease, type EvalFact, type ReleaseClass, type ReleaseEventType, type ReleaseHealth } from "./release-register.ts";
 
 /**
  * WP-EV8 del a: LESE-siden av utgivelsesregisteret (kun SELECT). Runtime-rollen (`jarvis_app`) har bare SELECT, så både api (Evolusjon-senteret) og CLI kan bruke dette. Skrivingen bor i `release-writer.ts`,
@@ -336,4 +336,41 @@ export async function assessAdvance(db: Queryable, run: ReleaseRun, input: Advan
     eval_comparison_id: evals.ok ? evals.comparison_id : run.eval_comparison_id,
     review_ref: review
   };
+}
+
+/** Det utførerens forhåndssjekk har målt nå (kalleren samler inn; evalfaktumet gjelder sammenligningen utgivelsen allerede er bundet til). */
+export interface DeployInput {
+  readonly signals: SystemSignals;
+  readonly constitution: ConstitutionFact;
+  readonly evals: EvalFact;
+  readonly deploy_stage: ReleaseStage;
+}
+
+export interface DeployAssessment {
+  readonly allowed: boolean;
+  readonly reasons: string[];
+  readonly usage_after: DeployUsage;
+  /** Siste kjente gode tilstand som IKKE er kandidaten selv (det utføreren ville rullet tilbake til). */
+  readonly lkg: LkgManifest | null;
+  readonly chain: ChainState;
+}
+
+/**
+ * Vurderer om utføreren (del b) får rulle ut utgivelsen til trinnet NÅ. Skriver ingenting. Budsjettet regnes MED den planlagte utrullingen: en autorisasjon og dens første utrulling teller én gang,
+ * en ny utrulling av samme trinn teller på nytt.
+ */
+export async function assessDeploy(db: Queryable, run: ReleaseRun, input: DeployInput): Promise<DeployAssessment> {
+  const now = await databaseNow(db);
+  const pending: BudgetEvent = { seq: Number.MAX_SAFE_INTEGER, event_type: "deploy", release_id: run.release_id, stage: input.deploy_stage, change_class: run.change_class, at: now };
+  const usage_after = computeDeployUsage([...(await budgetEvents(db, utcDayStart(now))), pending], now, { excludeFromAutoMerge: run.release_id });
+  const lkg = await currentLkg(db, run.git_sha);
+  const history = await releaseHistory(db, run.release_id);
+  const chain = await verifyReleaseChain(db);
+  const decision = decideDeploy({
+    change_class: run.change_class, release_stage: run.stage, deploy_stage: input.deploy_stage, rolled_back: history.rolled_back, abandoned: history.abandoned, latest_health: history.latest_health,
+    lkg_stored: lkg !== null, signals: input.signals, constitution: input.constitution, usage_after, evals: input.evals, review_attested: run.review_ref !== null
+  });
+  // Et ødelagt register er ingen kilde for noe.
+  const reasons = chain.ok ? decision.reasons : [...decision.reasons, "register_chain_broken"];
+  return { allowed: reasons.length === 0, reasons, usage_after, lkg, chain };
 }
