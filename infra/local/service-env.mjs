@@ -598,7 +598,9 @@ export const SERVICE_ENV = {
     // HEMMELIGHET (vault-først, env kun som fallback) for leverandørsignaturen; den gjengis aldri i logg, revisjon eller feilmelding. Ingen ekte leverandør og ingen leverandør-SDK (JX5c).
     "JARVIS_TELEPHONY", "JARVIS_TELEPHONY_PROVIDER", "JARVIS_TELEPHONY_RETENTION_DAYS", "JARVIS_TELEPHONY_WEBHOOK_SECRET",
     // WP-JX7a (HF5 JX-7a): kunnskapshull-detektoren (migrasjon 224). DORMANT: AV som standard, kun eksakt `on`; api-only (worker leser den ikke). Ingen hemmelighet. Aktivering krever eierens navngitte beslutning.
-    "JARVIS_KNOWLEDGE_GAP"],
+    "JARVIS_KNOWLEDGE_GAP",
+    // WP-JX4b: reversibel sammenslåing/oppdeling av selskaper og kontakter (verktøy for eieren; CSV-import og kundebilde kommer i egne pakker). Api-only; DORMANT: kun eksakt `on`. Ingen hemmelighet, ingen leverandør.
+    "JARVIS_CRM_IMPORT"],
   worker: [...CORE_ENV.filter((n) => !WORKER_EXCLUDES.has(n)), ...MODEL_ENV, ...WORKER_CONNECTOR_ENV, "LANGFUSE_BASE_URL", "JARVIS_TRACE_FILE", "JARVIS_CLAUDE_BIN", "JARVIS_JOB_RUNNER",
     // WP-C1 (D-32 / Q-45a): vertsside job-runner (JARVIS_JOB_RUNNER=host). Socket-katalogen og tokenfilen monteres inn via infra/job-runner/docker-compose.job-runner.yml
     // (valgfri override) - uten den, og med tomme verdier her, feiler hver kodejobb lukket som før.

@@ -9,6 +9,7 @@ import {
   KnowledgeSearchTransport,
   MemorySearchTransport,
   OPTIONAL_TIER_KEYS,
+  crmMergeToolDefinitions,
   READ_EGRESS,
   SURFACE_TOOL_GRANTS,
   ToolManifestViolationError,
@@ -43,7 +44,9 @@ const definitions: ToolDefinition[] = firstWaveTools({}, {
     ...memoryToolDefinitions(new MemorySearchTransport({} as never, {} as never)),
     ...knowledgeToolDefinitions(new KnowledgeSearchTransport({} as never)),
     ...tasksDelegateToolDefinitions(new TasksDelegateTransport({} as never, {} as never)),
-    ...runRateToolDefinitions(new RunRateTransport({} as never))
+    ...runRateToolDefinitions(new RunRateTransport({} as never)),
+    // WP-JX4b: CRM-sammenslåing (flaggstyrt), slik den registreres med JARVIS_CRM_IMPORT=on.
+    ...crmMergeToolDefinitions({ invoke: async () => ({}) } as never)
   ]
 });
 const manifest = buildToolManifest(definitions);

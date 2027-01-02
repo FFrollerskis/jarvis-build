@@ -24,6 +24,8 @@ export interface BusinessCompany {
   owner_person_id: string | null;
   created_at: string;
   updated_at: string;
+  /** WP-JX4b: satt på en sammenslått rad (tombstone); utelates fra svarene når den er null. */
+  merged_into_id?: string | null;
 }
 
 export interface BusinessContact {
@@ -39,6 +41,8 @@ export interface BusinessContact {
   owner_person_id: string | null;
   created_at: string;
   updated_at: string;
+  /** WP-JX4b: satt på en sammenslått rad (tombstone); utelates fra svarene når den er null. */
+  merged_into_id?: string | null;
 }
 
 export interface BusinessLead {

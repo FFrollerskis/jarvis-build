@@ -12,6 +12,7 @@ import { isFinanceDerivedLoopType } from "./open-loop-types.ts";
 import { BusinessEventSyncService } from "./business-event-sync.ts";
 import type { ScoringService } from "./scoring-service.ts";
 import type { ScoreEntityType } from "./scoring-types.ts";
+import type { BusinessMergeService, MergeContext } from "./merge.ts";
 
 /**
  * D-49: `ToolTransport.invoke(action, parameters, credential)` gir - som for
@@ -49,7 +50,9 @@ export class BusinessTransport implements ToolTransport {
      * transporten allerede kjenner. Tom liste som default - EKSAKT samme
      * brief-oppførsel som FØR denne sliceen når ingen ekstra kilder gis.
      */
-    private readonly extraBriefSources: BriefSource[] = []
+    private readonly extraBriefSources: BriefSource[] = [],
+    /** WP-JX4b: satt KUN av API-komposisjonen når `JARVIS_CRM_IMPORT=on`; uten den finnes ikke verktøyene, og ingen av handlingene nedenfor kan utføres. */
+    private readonly merge?: BusinessMergeService
   ) {}
 
   async invoke(
@@ -69,7 +72,41 @@ export class BusinessTransport implements ToolTransport {
       };
     };
 
+    // WP-JX4b: merge/split har forsvar i dybden utover gatewayens scope-sjekk - identitetens tenant MÅ være tenanten det gjelder, og skriving krever en person.
+    const mergeScope = (): void => {
+      if (context?.identity && context.identity.tenant_id !== tenantId) throw new Error("business_merge:scope_mismatch");
+    };
+    const mergeContext = (): MergeContext => {
+      mergeScope();
+      if (!context?.identity?.person_id) throw new Error("business_merge:identity_required");
+      return {
+        actor_person_id: context.identity.person_id,
+        ...(context.identity.session_id !== undefined ? { session_id: context.identity.session_id } : {}),
+        ...(context.task_id !== undefined ? { task_id: context.task_id } : {})
+      };
+    };
+
     switch (action) {
+      case "list_duplicate_candidates": {
+        mergeScope();
+        const list = await this.requireMerge().listCandidates(tenantId, memorySpace, { entity_type: parameters["entity_type"], limit: parameters["limit"] });
+        return { data: list as unknown as JsonValue };
+      }
+      // Gatewayens klasse C-evidens (`preflight_action`): kun id-er og tilstand, aldri navn.
+      case "inspect_merge":
+        mergeScope();
+        return { data: await this.requireMerge().inspectMerge(tenantId, memorySpace, parameters) };
+      case "inspect_split":
+        mergeScope();
+        return { data: await this.requireMerge().inspectSplit(tenantId, memorySpace, parameters) };
+      case "merge_records": {
+        const merged = await this.requireMerge().mergeRecords(tenantId, memorySpace, parameters, mergeContext());
+        return { external_id: merged.merge_id, data: merged as unknown as JsonValue };
+      }
+      case "split_merge": {
+        const split = await this.requireMerge().splitMerge(tenantId, memorySpace, parameters, mergeContext());
+        return { external_id: split.split_id, data: split as unknown as JsonValue };
+      }
       case "create_company": {
         const row = await this.service.createCompany(tenantId, memorySpace, {
           name: requireString(parameters, "name"),
@@ -403,6 +440,11 @@ export class BusinessTransport implements ToolTransport {
   private requirePipeline(): BusinessPipelineService {
     this.pipeline ??= new BusinessPipelineService(this.requirePool());
     return this.pipeline;
+  }
+
+  private requireMerge(): BusinessMergeService {
+    if (!this.merge) throw new Error("business_merge_not_configured");
+    return this.merge;
   }
 
   private requireOpenLoops(): OpenLoopService {

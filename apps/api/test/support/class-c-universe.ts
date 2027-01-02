@@ -7,7 +7,7 @@ import { commsToolDefinitions } from "@jarvis/comms";
 import { telephonyToolDefinitions } from "@jarvis/telephony";
 import {
   ExpertPackTransport, KnowledgeSearchTransport, MemorySearchTransport, carCriticalToolDefinitions, cloudControlToolDefinitions, expertToolDefinitions, firstWaveTools, homeAssistantTools,
-  homeCriticalToolDefinitions, knowledgeToolDefinitions, memoryToolDefinitions, type CarCriticalConfig, type HomeCriticalConfig, type ToolDefinition, type ToolGateway, type ToolTransport
+  homeCriticalToolDefinitions, crmMergeToolDefinitions, knowledgeToolDefinitions, memoryToolDefinitions, type CarCriticalConfig, type HomeCriticalConfig, type ToolDefinition, type ToolGateway, type ToolTransport
 } from "@jarvis/tool-gateway";
 import { TasksDelegateTransport, tasksDelegateToolDefinitions } from "../../src/chat-jobs.ts";
 import { RunRateTransport, runRateToolDefinitions } from "../../src/run-rate.ts";
@@ -43,6 +43,8 @@ export function productionClassCUniverse(personal: { home?: HomeCriticalConfig; 
       ...growthExperimentToolDefinitions(t),
       ...commsToolDefinitions({ transport: t, store: {} as never, vendorReads: true, contacts: true, meetings: true, calls: true }),
       ...telephonyToolDefinitions({ transport: t, outbound: {} as never }),
+      // WP-JX4b: reversibel CRM-sammenslåing (JARVIS_CRM_IMPORT=on).
+      ...crmMergeToolDefinitions(t),
       // Ventetiden (og dermed fristen) kan settes av kalleren (`personal`), ellers 1 ms.
       ...evalLabToolDefinitions(new EvalLabTransport({} as never, { person_id: "eier", tenant_ids: ["t"] })),
       ...homeCriticalToolDefinitions(t, personal.home ?? { targets: new Set(), settleMs: 1, pollMs: 1 }),

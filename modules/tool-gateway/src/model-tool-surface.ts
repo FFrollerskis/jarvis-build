@@ -1,5 +1,5 @@
 import { chatReadTierMeshTools, curatedReadOnlyMeshTools, type MeshToolMapping } from "./mesh-bridge.ts";
-import { CHAT_READ_TIER, OPTIONAL_TIER_KEYS } from "./chat-read-tier.ts";
+import { CHAT_READ_TIER, OPTIONAL_CRM_TIER_KEYS, OPTIONAL_TIER_KEYS } from "./chat-read-tier.ts";
 import { CHAT_ACT_TIER } from "./chat-act-tier.ts";
 import { CHAT_DELEGATE_TIER, DELEGATE_WRITE_KEYS } from "./chat-delegate-tier.ts";
 import { inferEffect } from "./tool-manifest.ts";
@@ -169,7 +169,7 @@ export function assertChatReadTier(
     const def = registered.get(k);
     if (!def) {
       // Gjennomgang M1: kontrollsenter-lesetoolene registreres kun med flagget på (`OPTIONAL_TIER_KEYS`) - uregistrert er da riktig, ikke en feil.
-      if (!options.allowUnregistered && !OPTIONAL_TIER_KEYS.has(`${a.tool_id}.${a.action}`)) violations.push(`${k}: ikke registrert i ToolGateway`);
+      if (!options.allowUnregistered && !OPTIONAL_TIER_KEYS.has(`${a.tool_id}.${a.action}`) && !OPTIONAL_CRM_TIER_KEYS.has(`${a.tool_id}.${a.action}`)) violations.push(`${k}: ikke registrert i ToolGateway`);
       continue;
     }
     if (def.capability_class !== "A") violations.push(`${k}: klasse ${def.capability_class}, kun klasse A (lesing) er tillatt`);
@@ -198,7 +198,8 @@ export function assertChatActTier(
     if (CHAT_READ_TIER.some((b) => b.tool_id === a.tool_id && b.action === a.action)) violations.push(`${k}: står allerede i lese-nivået`);
     const def = registered.get(k);
     if (!def) {
-      if (!options.allowUnregistered) violations.push(`${k}: ikke registrert i ToolGateway`);
+      // WP-JX4b: sammenslåingsverktøyene registreres kun med flagget på (`OPTIONAL_CRM_TIER_KEYS`, punktum-nøkler).
+      if (!options.allowUnregistered && !OPTIONAL_CRM_TIER_KEYS.has(`${a.tool_id}.${a.action}`)) violations.push(`${k}: ikke registrert i ToolGateway`);
       continue;
     }
     if (def.capability_class !== "B" && def.capability_class !== "C") violations.push(`${k}: klasse ${def.capability_class}, kun B/C er tillatt i handlingsnivået`);

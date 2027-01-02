@@ -25,6 +25,9 @@ export const CHAT_ACT_TIER: ReadonlyArray<{ readonly tool_id: string; readonly a
   { tool_id: "business", action: "delete_lead" },
   { tool_id: "business", action: "delete_opportunity" },
   { tool_id: "business", action: "link_product_account" },
+  // WP-JX4b: reversibel sammenslåing/oppdeling bak eierens bundne bekreftelse (registreres kun med JARVIS_CRM_IMPORT=on).
+  { tool_id: "business", action: "merge_records" },
+  { tool_id: "business", action: "split_merge" },
   { tool_id: "business", action: "recalculate_score" },
   { tool_id: "business", action: "record_activity" },
   // WP-D2 (JARVIS-045): å lukke en loop MED utfall (acted/dismissed) er det som gir kalibreringsgrunnlag. Klasse C (ikke reverserbar) bak eierens bundne bekreftelse som alle andre skrivinger i nivået.

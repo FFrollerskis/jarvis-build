@@ -8,6 +8,8 @@ export * from "./churn-types.ts";
 export * from "./churn-rules.ts";
 export * from "./churn-service.ts";
 export * from "./transport.ts";
+// WP-JX4b: reversibel sammenslåing/oppdeling av selskaper og kontakter (ledger, duplikatkandidater).
+export * from "./merge.ts";
 // WP-AUTH2a (JARVIS-014): klasse C-adapter for leadstatus (bruker tjenestens egne konstanter og den eksisterende inspect-lesingen).
 export * from "./class-c-adapter.ts";
 // WP-AUTH2b (JARVIS-014): resten av pipelinens skrivehandlinger (lukk, slett, stadium) og open loops (løs, utsett).

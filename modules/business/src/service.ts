@@ -90,6 +90,53 @@ export interface CreateFollowupInput {
   idempotency_key?: string;
 }
 
+// WP-JX4b (merge-bevisste lesinger, datadrevet: ingen flagg). Uten sammenslåinger er hver lesing nøyaktig som før: samme spørring, samme rader, og `merged_into_id` vises aldri når den er null.
+const MERGE_TABLES = Object.freeze({
+  company: Object.freeze({ table: "business_companies", id: "company_id" }),
+  contact: Object.freeze({ table: "business_contacts", id: "contact_id" })
+});
+
+/** En aktiv rad vises uten `merged_into_id` (nøyaktig formen den hadde før migrasjon 226). */
+function withoutNullMergeMarker<T>(row: T): T {
+  if (row !== null && typeof row === "object" && (row as { merged_into_id?: unknown }).merged_into_id === null) delete (row as { merged_into_id?: unknown }).merged_into_id;
+  return row;
+}
+
+/** Følger `merged_into_id` til den aktive raden (uten sammenslåinger: samme id). Databasevakten hindrer sirkler; dybden er likevel begrenset. */
+async function canonicalId(client: pg.PoolClient, kind: "company" | "contact", tenantId: string, id: string): Promise<string> {
+  const { table, id: column } = MERGE_TABLES[kind];
+  const { rows } = await client.query(
+    `WITH RECURSIVE chain(id, into_id, depth) AS (
+       SELECT ${column}, merged_into_id, 0 FROM ${table} WHERE tenant_id = $1 AND ${column} = $2
+       UNION ALL
+       SELECT p.${column}, p.merged_into_id, c.depth + 1 FROM chain c JOIN ${table} p ON p.tenant_id = $1 AND p.${column} = c.into_id WHERE c.depth < 32
+     ) SELECT id FROM chain WHERE into_id IS NULL LIMIT 1`,
+    [tenantId, id]
+  );
+  return (rows[0] as { id: string } | undefined)?.id ?? id;
+}
+
+/** Finnes det minst én sammenslått rad av denne typen (i de synlige rommene)? Kun da trenger søket den merge-bevisste spørringen. */
+async function hasMergedRows(client: pg.PoolClient, kind: "company" | "contact", tenantId: string): Promise<boolean> {
+  return (await client.query(`SELECT 1 FROM ${MERGE_TABLES[kind].table} WHERE tenant_id = $1 AND merged_into_id IS NOT NULL LIMIT 1`, [tenantId])).rows.length > 0;
+}
+
+/** Søk med sammenslåinger: et treff på en sammenslått rad gir den aktive raden (aldri tombstonen), ellers samme filter, rekkefølge og grense. `match` er søkets eget filter. */
+function mergedSearchSql(kind: "company" | "contact", match: string, order: string): string {
+  const { table, id } = MERGE_TABLES[kind];
+  return `WITH RECURSIVE hit(id, into_id, depth) AS (
+      SELECT ${id}, merged_into_id, 0 FROM ${table} WHERE tenant_id = $1 AND (${match})
+      UNION
+      SELECT p.${id}, p.merged_into_id, h.depth + 1 FROM hit h JOIN ${table} p ON p.tenant_id = $1 AND p.${id} = h.into_id WHERE h.depth < 32
+    )
+    SELECT * FROM ${table} WHERE tenant_id = $1 AND ${id} IN (SELECT id FROM hit WHERE into_id IS NULL) ORDER BY ${order}`;
+}
+
+const COMPANY_MATCH = "name ILIKE $2 ESCAPE '\\' OR domain ILIKE $2 ESCAPE '\\'";
+const COMPANY_ORDER = "(lower(name) = lower($3)) DESC, name ASC LIMIT $4";
+const CONTACT_MATCH = "name ILIKE $2 ESCAPE '\\' OR email ILIKE $2 ESCAPE '\\'";
+const CONTACT_ORDER = "name ASC LIMIT $3";
+
 /**
  * UA-3 P0: kjerne-domenetjeneste for Business Graph. Gjenbruker
  * `withMemoryTransaction` (samme RLS-kontekst-primitiv som Memory/Knowledge/
@@ -110,7 +157,7 @@ export class BusinessService {
           input.status ?? "prospect", input.source ?? null, input.owner_person_id ?? null
         ]
       );
-      return rows[0] as BusinessCompany;
+      return withoutNullMergeMarker(rows[0] as BusinessCompany);
     });
   }
 
@@ -127,7 +174,7 @@ export class BusinessService {
           input.source ?? null, input.owner_person_id ?? null
         ]
       );
-      return rows[0] as BusinessContact;
+      return withoutNullMergeMarker(rows[0] as BusinessContact);
     });
   }
 
@@ -244,15 +291,27 @@ export class BusinessService {
         `SELECT * FROM business_contacts WHERE tenant_id = $1 AND lower(email) = lower($2)`,
         [tenantId, email]
       );
-      return rows as BusinessContact[];
+      const found = rows as BusinessContact[];
+      if (!found.some((c) => c.merged_into_id != null)) return found.map(withoutNullMergeMarker);
+      // Et treff på en sammenslått kontakt er den aktive kontakten den gikk inn i (aldri tombstonen, aldri to ganger).
+      const ids: string[] = [];
+      for (const contact of found) {
+        const id = contact.merged_into_id == null ? contact.contact_id : await canonicalId(client, "contact", tenantId, contact.contact_id);
+        if (!ids.includes(id)) ids.push(id);
+      }
+      const active = (await client.query(`SELECT * FROM business_contacts WHERE tenant_id = $1 AND contact_id = ANY($2::text[])`, [tenantId, ids])).rows as BusinessContact[];
+      return ids.flatMap((id) => active.filter((c) => c.contact_id === id)).map(withoutNullMergeMarker);
     });
   }
 
   /** WP-SECFIX1 (L3 b): ÉN kontakt på id (tenant-/space-skopet, kun lesing), `null` hvis den ikke finnes. */
   async getContact(tenantId: string, memorySpace: MemorySpace, contactId: string): Promise<BusinessContact | null> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
-      const { rows } = await client.query(`SELECT * FROM business_contacts WHERE tenant_id = $1 AND contact_id = $2`, [tenantId, contactId]);
-      return (rows[0] as BusinessContact | undefined) ?? null;
+      const read = async (id: string): Promise<BusinessContact | undefined> =>
+        (await client.query(`SELECT * FROM business_contacts WHERE tenant_id = $1 AND contact_id = $2`, [tenantId, id])).rows[0] as BusinessContact | undefined;
+      let contact = await read(contactId);
+      if (contact !== undefined && contact.merged_into_id != null) contact = await read(await canonicalId(client, "contact", tenantId, contactId));
+      return contact === undefined ? null : withoutNullMergeMarker(contact);
     });
   }
 
@@ -264,12 +323,11 @@ export class BusinessService {
     const q = escapeLike(query.trim());
     if (!q) return [];
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
-      const { rows } = await client.query(
-        `SELECT * FROM business_companies WHERE tenant_id = $1 AND (name ILIKE $2 ESCAPE '\\' OR domain ILIKE $2 ESCAPE '\\')
-         ORDER BY (lower(name) = lower($3)) DESC, name ASC LIMIT $4`,
-        [tenantId, `%${q}%`, query.trim(), clampLimit(limit)]
-      );
-      return rows as BusinessCompany[];
+      const parameters = [tenantId, `%${q}%`, query.trim(), clampLimit(limit)];
+      const { rows } = (await hasMergedRows(client, "company", tenantId))
+        ? await client.query(mergedSearchSql("company", COMPANY_MATCH, COMPANY_ORDER), parameters)
+        : await client.query(`SELECT * FROM business_companies WHERE tenant_id = $1 AND (${COMPANY_MATCH}) ORDER BY ${COMPANY_ORDER}`, parameters);
+      return (rows as BusinessCompany[]).map(withoutNullMergeMarker);
     });
   }
 
@@ -277,21 +335,28 @@ export class BusinessService {
     const q = escapeLike(query.trim());
     if (!q) return [];
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
-      const { rows } = await client.query(
-        `SELECT * FROM business_contacts WHERE tenant_id = $1 AND (name ILIKE $2 ESCAPE '\\' OR email ILIKE $2 ESCAPE '\\')
-         ORDER BY name ASC LIMIT $3`,
-        [tenantId, `%${q}%`, clampLimit(limit)]
-      );
-      return rows as BusinessContact[];
+      const parameters = [tenantId, `%${q}%`, clampLimit(limit)];
+      const { rows } = (await hasMergedRows(client, "contact", tenantId))
+        ? await client.query(mergedSearchSql("contact", CONTACT_MATCH, CONTACT_ORDER), parameters)
+        : await client.query(`SELECT * FROM business_contacts WHERE tenant_id = $1 AND (${CONTACT_MATCH}) ORDER BY ${CONTACT_ORDER}`, parameters);
+      return (rows as BusinessContact[]).map(withoutNullMergeMarker);
     });
   }
 
   /** Samlet kundebilde: selskap + kontakter + åpne muligheter/oppfølginger/loops + siste aktiviteter (alt tenant-/space-skopet, kun lesing). */
   async customerOverview(tenantId: string, memorySpace: MemorySpace, companyId: string, activityLimit = 10): Promise<CustomerOverview | null> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
-      const company = (await client.query(`SELECT * FROM business_companies WHERE tenant_id = $1 AND company_id = $2`, [tenantId, companyId])).rows[0] as BusinessCompany | undefined;
-      if (!company) return null;
-      const contacts = (await client.query(`SELECT * FROM business_contacts WHERE tenant_id = $1 AND company_id = $2 ORDER BY name LIMIT 50`, [tenantId, companyId])).rows as BusinessContact[];
+      const readCompany = async (id: string): Promise<BusinessCompany | undefined> =>
+        (await client.query(`SELECT * FROM business_companies WHERE tenant_id = $1 AND company_id = $2`, [tenantId, id])).rows[0] as BusinessCompany | undefined;
+      let found = await readCompany(companyId);
+      // Et sammenslått selskap viser kundebildet til selskapet det gikk inn i (radene er flyttet dit).
+      if (found !== undefined && found.merged_into_id != null) {
+        companyId = await canonicalId(client, "company", tenantId, companyId);
+        found = await readCompany(companyId);
+      }
+      if (!found) return null;
+      const company = withoutNullMergeMarker(found);
+      const contacts = (await client.query(`SELECT * FROM business_contacts WHERE tenant_id = $1 AND company_id = $2 AND merged_into_id IS NULL ORDER BY name LIMIT 50`, [tenantId, companyId])).rows.map(withoutNullMergeMarker) as BusinessContact[];
       const opportunities = (await client.query(
         `SELECT opportunity_id, title, stage, value_ore, next_action, next_action_due_at FROM business_opportunities WHERE tenant_id = $1 AND company_id = $2 AND stage NOT IN ('won','lost') ORDER BY updated_at DESC LIMIT 20`,
         [tenantId, companyId]
@@ -324,6 +389,7 @@ export class BusinessService {
   /** "Hva skjer med kunde X?" (akseptansekriterium 1): komplett, kilde-forankret tidslinje for ett selskap. */
   async companyTimeline(tenantId: string, memorySpace: MemorySpace, companyId: string): Promise<CustomerTimelineEntry[]> {
     return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
+      companyId = await canonicalId(client, "company", tenantId, companyId);
       const { rows } = await client.query(
         `SELECT activity_id, activity_type, summary, canonical_uri, occurred_at
          FROM business_activities WHERE tenant_id = $1 AND company_id = $2

@@ -121,10 +121,11 @@ import {
   CloudflareTransport, INFRA_GATED_TOOL_IDS, cloudControlToolDefinitions, parseCloudflareMutationZones,
   InfisicalTransport, LangfuseTransport, PostgresOpsTransport, parseInfisicalRotationIds, parsePostgresOpsConfig,
   configureGoogleOAuthClientSource, createVaultFirstConfigReader, primeGoogleDriveCredentialCheck, revocationAwareSecrets,
-  warnIfGoogleAccountMissing
+  warnIfGoogleAccountMissing,
+  crmMergeToolDefinitions
 } from "@jarvis/tool-gateway";
 import {
-  BUSINESS_INTERNAL_CREDENTIAL_REF, BusinessEventSyncService, BusinessInternalSecretProvider, BusinessService, BusinessTransport, OpenLoopService, ProductUsageService,
+  BUSINESS_INTERNAL_CREDENTIAL_REF, BusinessEventSyncService, BusinessInternalSecretProvider, BusinessMergeService, BusinessService, BusinessTransport, crmMergeCardNote, OpenLoopService, ProductUsageService,
   ScoringService, isWeeklyBriefDay, parseSupportSlaHours, runBusinessEventSyncForAllTenants, runBusinessWeeklyBriefForAllTenants,
   runOpenLoopSweepForAllTenants, runScoringSweepForAllTenants
 } from "@jarvis/business";
@@ -156,7 +157,7 @@ import {
   type FikenCredentials, type FikenCredentialsProvider, type StripeCredentials, type StripeCredentialsProvider,
   type VippsCredentials, type VippsCredentialsProvider
 } from "@jarvis/finance";
-import { ConsentEnforcementService, ConsentService, ConsentTransport } from "@jarvis/consent";
+import { ConsentEnforcementService, ConsentService, ConsentTransport, recordSplitRestrictions } from "@jarvis/consent";
 import {
   ExperimentRegistryService, GoogleAdsTransport, GrowthExperimentTransport, GrowthService, GrowthTransport, GrowthWriteJournal, MetaAdsTransport,
   createGrowthWriteTransports, growthExperimentToolDefinitions, growthOpIndex, growthWriteConfigFromEnv, growthWriteSpecs, growthWriteToolDefinitions,
@@ -165,7 +166,7 @@ import {
 import { OwnerControls } from "@jarvis/policy";
 import {
   ConversationGraphService, ConversationGraphSyncService, ConversationGraphTransport,
-  runConversationGraphSyncForAllTenants
+  runConversationGraphSyncForAllTenants, normalizeE164
 } from "@jarvis/conversation-graph";
 import { buildCommsRuntime } from "./comms-wiring.ts";
 import { buildTelephonyRuntime } from "./telephony-wiring.ts";
@@ -1092,6 +1093,14 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   if (situationSignalsLog) console.log(JSON.stringify(situationSignalsLog));
   // WP-SECFIX28 (D-534 d): ingen innebygd Google-adresse; uten `JARVIS_GOOGLE_ACCOUNT` er Gmail-/Kalender-veiene AV (varsles her, og feiler lukket ved bruk).
   warnIfGoogleAccountMissing("api");
+  // WP-JX4b: reversibel sammenslåing av selskaper og kontakter. Eksakt `on`: ellers ingen sammenslåingstjeneste, ingen verktøy og ingen handlinger (uendret register).
+  const crmImportOn = process.env.JARVIS_CRM_IMPORT === "on";
+  // Egen transport-instans for sammenslåingsverktøyene (verktøydefinisjonen bærer sin transport); den delte "business"-transporten under er uendret. Telefonnummer sammenlignes med samtalegrafens E.164-regel (ingen gjetting av landkode).
+  // Samtykke-porten (`recordSplitRestrictions`) injiseres her: en oppdeling skriver de arvede restriksjonene, så eldre og ny kode er enige.
+  const crmMergeService = crmImportOn ? new BusinessMergeService(pool, { normalizePhone: (raw) => normalizeE164(raw), recordSplitRestrictions }) : null;
+  const crmMergeTransport = crmMergeService === null
+    ? null
+    : new BusinessTransport(businessService, openLoopService, pool, toolGateway, scoringService, [], crmMergeService);
   for (const tool of personal.filterTools(firstWaveTools({
     email: new GmailTransport(), calendar: new GoogleCalendarTransport(),
     github: new GithubTransport(githubRateLimitController),
@@ -1379,6 +1388,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       // D-388 (JARVIS-061): Home Assistant-verktøyene (definert siden fase 9, aldri registrert) registreres nå med den
       // ekte transporten fra `transports`-recorden over - samme ene register-løkke som resten.
       ...homeAssistantTools(new HomeAssistantTransport(() => readSecretProvider.get("JARVIS_HA_BASE_URL"), () => readSecretProvider.get("JARVIS_HA_ROOMS"))),
+      // WP-JX4b: duplikatkandidater og reversibel sammenslåing/oppdeling (registreres KUN med JARVIS_CRM_IMPORT=on).
+      ...(crmMergeTransport === null ? [] : crmMergeToolDefinitions(crmMergeTransport)),
       ...situationsToolDefinitions(new SituationsTransport(situationEngine, situationDomainPauses)),
       // WP-AUTONOMY1: gjenopprettingen av et tilbakekall (`situations.restore_autonomy_policy`, eier-kun, step-up) finnes KUN med grant på; `set_autonomy_policy` får da også eierens eksplisitte «uten utløp» (`expires_at: "never"`).
       ...(autonomyGrantOn ? situationsToolDefinitions(new SituationsTransport(situationEngine, situationDomainPauses), { autonomyGrant: true }).filter((d) => d.action === "restore_autonomy_policy" || d.action === "set_autonomy_policy") : []),
@@ -1766,7 +1777,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
         toolGateway, identity, 20_000, modelToolSurface,
         // WP-SECFIX5 (P6): en LEVENDE visning (ikke en kopi): en `restricted`-lås satt etter at executoren er laget må nå executoren (se `viewWithoutOwnerMessage`).
         turn && process.env["JARVIS_MEMORY_AUTO_APPROVE"] === "false" ? viewWithoutOwnerMessage(turn) : turn,
-        { manifest: toolManifest, confirmations: confirmationStore, ...(resolveOwnerIntentTarget ? { resolveTarget: resolveOwnerIntentTarget } : {}) }
+        { manifest: toolManifest, confirmations: confirmationStore, ...(resolveOwnerIntentTarget ? { resolveTarget: resolveOwnerIntentTarget } : {}), ...(crmMergeService === null ? {} : { describeCard: crmMergeCardNote(crmMergeService) }) }
       ),
       // D-383: Charlie vet alltid hvilke tjenester som finnes på flaten (ikke bare de skjemaene som er vedlagt denne runden).
       catalog: (surface) => describeSurfaceCatalog(modelToolSurface, surface).text,
