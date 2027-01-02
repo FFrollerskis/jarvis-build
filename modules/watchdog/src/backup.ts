@@ -31,7 +31,8 @@ const TIER1_TABLES = [
   "devices", "memory_spaces", "sessions", "messages", "events", "tasks", "capabilities",
   // WP-MC13b (migrasjon 180): revisjonskjeden, sjekkpunktene og genesis følger revisjonsradene (hentes i samme øyeblikksbilde, se `readAuditTables`); uten dem ville en restore gjøre hele loggen til «rader uten kjede».
   "approvals", "audit_events", "audit_chain_genesis", "audit_event_chain", "audit_checkpoints", "cost_events", "memory_sources", "memory_items",
-  "memory_versions", "entities", "relations", "memory_item_entities", "summaries",
+  // WP-WIRE1b: `memory_links` (minne til minne, migrasjon 068) får rader når `JARVIS_MEMORY_LINKS=on`; den står etter `memory_items` (fremmednøkler).
+  "memory_versions", "entities", "relations", "memory_item_entities", "memory_links", "summaries",
   "embeddings", "decisions", "commitments", "deadlines", "tool_executions", "artifacts",
   "knowledge_documents", "knowledge_embeddings", "erasure_requests", "erasure_fingerprints",
   // WP-MC4b (HF3 MC-4 del b, migrasjon 167/168): KONFIGURASJONEN som strammer sikkerheten følger med i backup/restore, ellers ville en restore stille løse den: de versjonerte lock-tersklene (`org_lock_policies`; uten dem faller en skjerpet organisasjon tilbake til kode-standarden),
