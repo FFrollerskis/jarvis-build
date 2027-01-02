@@ -18,6 +18,7 @@ import { assertOutside, createState, StateError } from "./lib/state.mjs";
  *   node ops/release/release-exec.mjs deploy --release <id> --stage canary|full [--with-migrations] [--apply --confirm <tenant_id>]
  *   node ops/release/release-exec.mjs rollback [--release <id>] [--reason <årsak>] [--apply --confirm <tenant_id>]
  *
+ * Kjøres fra en egen, gjennomgått utsjekk med --repo <utsjekken med kandidaten>: `deploy` nektes (`tool_in_candidate_checkout`) når verktøyet ligger i utsjekken det vurderer.
  * Felles valg: --repo <mappe> --env-file <fil> --compose-file <fil> (kan gjentas) --state-dir <mappe> --health-timeout <sek> --settle <sek> --poll-ms <ms>
  * Miljø: JARVIS_ENV_FILE, JARVIS_COMPOSE_FILE, JARVIS_RELEASE_STATE_DIR. Se docs/runbooks/WPEV8_RELEASE_PLANE.md.
  * Exit: 0 ok · 1 utført, men ikke registrert · 2 bruksfeil · 3 avvist (eller intern feil), ingenting byttet · 4 rollback feilet, eller intern feil etter bytte · 5 utrulling feilet og er rullet tilbake.
@@ -80,6 +81,12 @@ const number = (value, fallback, { min, max }, name) => {
   return parsed;
 };
 
+/** Sant når `dir` ligger i (eller er) utsjekken `repoRoot`, uansett symlenker. */
+function insideRepo(repoRoot, dir) {
+  const rel = relative(realpathSync(repoRoot), existsSync(dir) ? realpathSync(dir) : resolve(dir));
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
 /** Compose-filene som repo-relative stier (de hentes fra commitene, så de må ligge i repoet). */
 function composeRelative(repoRoot, files) {
   return files.map((file) => {
@@ -113,6 +120,16 @@ export async function main(argv, options = {}) {
     }
     const startDir = resolve(parsed.flags.get("repo") ?? join(dirname(fileURLToPath(import.meta.url)), "..", ".."));
     const repoRoot = resolve(await createGit({ repo: startDir, env }).root());
+    // Verktøyet kjøres aldri fra utsjekken det vurderer: da ville kandidatens egen kode vurdert seg selv. Utrulling nektes; de andre kommandoene varsler.
+    if (insideRepo(repoRoot, options.toolDir ?? dirname(fileURLToPath(import.meta.url)))) {
+      const hint = "kjør utføreren fra en egen, gjennomgått utsjekk: <verktøy>/ops/release/release-exec.sh <kommando> --repo <utsjekken med kandidaten> …";
+      if (parsed.command === "deploy") {
+        warn("avslått: tool_in_candidate_checkout");
+        warn(`  ${hint}`);
+        return EXIT.refused;
+      }
+      warn(`advarsel: tool_in_candidate_checkout (${hint})`);
+    }
     const envFile = resolve(parsed.flags.get("env-file") ?? env.JARVIS_ENV_FILE ?? join(repoRoot, ".env"));
     if (!existsSync(envFile)) throw new UsageError(`finner ikke env-filen ${envFile} (compose trenger den)`);
     const composeRel = composeRelative(repoRoot, parsed.composeFiles.length > 0 ? parsed.composeFiles : [env.JARVIS_COMPOSE_FILE || join("infra", "local", "docker-compose.yml")]);

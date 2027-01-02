@@ -13,7 +13,7 @@ Registeret holder rede på utgivelsen av en commit gjennom trinnene `shadow -> s
 | Felles endringsfrys `packages/contracts/src/change-freeze.ts`, brukt av porten og av verdikretsløpet | `WIRED` |
 | Eier-CLI `apps/api/src/release-{cli,main}.ts` og `ops/nas/release.sh` (den eneste skriveveien; `check:containment` holder den ute av api- og worker-prosessen) | `WIRED` |
 | EV-8-delen i Evolusjon-senteret (kun lesing: siste utgivelser, trinn, brukt budsjett, LKG, frys) | `WIRED` med flagget og `JARVIS_CONTROL_CENTER_EVOLUTION=on` |
-| Utfører på verten `ops/release/` (`release-exec.sh`/`.ps1`/`.mjs`): `status`, `baseline`, `deploy --stage canary\|full`, `rollback`; skriver kun gjennom CLI-en over | `WIRED` (kun eierens terminal; `check:containment` nekter enhver referanse til den fra kode, compose, workflows og planlagte jobber) |
+| Utfører på verten `ops/release/` (`release-exec.sh`/`.ps1`/`.mjs`): `status`, `baseline`, `deploy --stage canary\|full`, `rollback`; skriver kun gjennom CLI-en over | `WIRED` (kun eierens terminal; `check:containment` nekter referanser til den fra kode, compose, workflows og planlagte jobber, også sammensatte stier) |
 | Last-known-good-manifestet (image-id-er, HMAC av oppsettet, migrasjonshode) i registeret (følger med i `jarvis`-dumpen i backup-settet) og som lokal kopi på verten | `WIRED` |
 | Off-site-kopi | `DEFERRED` for image-ene; LKG følger backup-settet når et off-site-mål er konfigurert, ellers rapporterer utføreren `OFFSITE_NOT_CONFIGURED` |
 | Signert E2-godkjenning av en utgivelse | `DEFERRED` (`approval_flow_not_wired`): E2 kan planlegges, men aldri gå videre (§6) |
@@ -55,7 +55,7 @@ Registeret holder rede på utgivelsen av en commit gjennom trinnene `shadow -> s
 4. Vil du se EV-8-delen i senteret, må også `JARVIS_CONTROL_CENTER_EVOLUTION=on` være satt.
 5. Eval-laben må være i bruk (`JARVIS_EV_EVAL_RUNS=on`, se `WPEV4_EVAL_LAB.md`), og gullstandarden må ha **minst 20 oppgaver** som begge kjøringene faktisk får svar på. Færre gir alltid dommen `insufficient_data`, og ingen utgivelse går videre (`eval_not_passed`).
 6. Bruker du de utvidede tjenestemålene: `JARVIS_EV_SLO_EXTENDED` (og `JARVIS_WORKER_REGISTRY`/`JARVIS_EV_OUTCOME_LEDGER` om de er på) må nå **både** `api` og `migrate`, for `ops/nas/release.sh` og utføreren kjører CLI-en i `migrate`. Compose-blokkene videresender dem fra `.env`; har du egne override-filer, sjekk at de gjør det samme, ellers fryser CLI-en på grunnmålene alene mens senteret ser de utvidede.
-7. **Utføreren** (§5): rull ut en versjon som inneholder del b på vanlig måte (utførerens register-kall kjøres i LKG-imaget, så LKG må ha kommandoene `lkg`, `preflight` og `record deploy --gated`), og registrer den så med `baseline`.
+7. **Utføreren** (§5): rull ut en versjon som inneholder del b på vanlig måte (utførerens register-kall kjøres i LKG-imaget, så LKG må ha kommandoene `lkg --confirm`, `preflight --diff-stdin --expect-lkg` og `record deploy --gated --diff-stdin --expect-lkg`), og registrer den så med `baseline`. Det samme gjelder etter **hver** senere endring av utføreren eller registerets CLI: rull den ut for hånd og registrer en ny grunnlinje (et eldre betrodd register kjenner ikke nye flagg, og da rulles ingenting ut).
 
 Av igjen: fjern flagget (eller sett `off`) og start på nytt. Registeret blir liggende; ruten viser ikke EV-8, og alle skrivende kommandoer nektes. Utføreren nekter da utrulling (`release_plane_off`); `rollback` virker fortsatt (den sier fra om det som ikke kunne registreres).
 
@@ -65,17 +65,30 @@ Alle skrivende kommandoer er **tørrkjøring** uten `--confirm <tenant_id>` (nø
 
 ```
 ops/nas/release.sh status
-ops/nas/release.sh lkg [--release <id>]
-ops/nas/release.sh preflight --release <id> --stage canary|full [--confirm <tenant_id>]
+ops/nas/release.sh lkg [--release <id>] [--confirm <tenant_id>]
+ops/nas/release.sh preflight --release <id> --stage canary|full [--diff-stdin --expect-lkg <sha>] [--confirm <tenant_id>] [< diff]
 ops/nas/release.sh plan --sha <40 hex> --class E0|E1|E2 --kind <type> [--confirm <tenant_id>]
 ops/nas/release.sh advance --release <id> --to staging|canary|full [--eval evc_<32 hex>] [--review <ref>] [--confirm <tenant_id>]
 ops/nas/release.sh record deploy --release <id> --stage staging|canary|full [--confirm <tenant_id>]
+ops/nas/release.sh record deploy --release <id> --stage canary|full --gated --diff-stdin --expect-lkg <sha> [--confirm <tenant_id>] < diff
 ops/nas/release.sh record rollback --release <id> --reason <årsak> [--confirm <tenant_id>]
 ops/nas/release.sh record abandon --release <id> [--confirm <tenant_id>]
 ops/nas/release.sh record manifest --sha <40 hex> [--release <id>] --health healthy|unhealthy|unknown [--lkg] [--manual-baseline] --manifest-stdin [--confirm <tenant_id>] < manifest.json
 ```
 
-`lkg` og `preflight` leser bare (utføreren bruker dem). Årsaker for tilbakerulling: `eval_regression`, `error_spike`, `latency_breach`, `cost_spike`, `data_quality_breach`, `security_alarm`, `health_check_failed`, `owner_decision`.
+`lkg` og `preflight` leser bare (utføreren bruker dem). `lkg --confirm` avslår en feil tenant-id før utføreren bytter noe. Årsaker for tilbakerulling: `eval_regression`, `error_spike`, `latency_breach`, `cost_spike`, `data_quality_breach`, `security_alarm`, `health_check_failed`, `owner_decision`.
+
+**Innholdet i en utrulling (`preflight` og `record deploy --gated`):** `--diff-stdin` er rå `git diff` fra LKG til kandidaten (`--no-renames --raw -z`, høyst 4 MiB), og `--expect-lkg` er LKG-en den er regnet mot. Registeret klassifiserer endringen med den betrodde konstitusjonen og avslår:
+
+| Kode | Betydning |
+|---|---|
+| `content_class_unknown` | diffen mangler eller kan ikke leses |
+| `declared_class_below_content` | innholdet krever høyere klasse enn den erklærte (migrasjoner, `infra/`, policy- og konstitusjonsfiler er E3) |
+| `release_plane_change_requires_manual_update` | selve utgivelsesplanet er endret: `ops/`, `apps/api/src/release-*`, `modules/**/evolution/release-*` og `diff-paths.*`, `packages/contracts/src/change-freeze.*`, `config/evolution/` |
+| `migrations_require_class_e2` | utgivelsen har migrasjoner, men er erklært lavere enn E2 |
+| `lkg_changed_since_preflight` | LKG er byttet siden diffen ble regnet (vurderes i den låste transaksjonen): kjør på nytt |
+
+**Hva utføreren kan rulle ut i dag:** etter konstitusjonen er bare `config/charlie-personality.json` E1. All annen kode er minst E2, og E2 har ingen godkjenningsvei (§6). Utføreren ruller derfor bare ut utgivelser der **hele** endringen fra LKG er personlighetsfilen. Alt annet rulles ut for hånd og registreres som grunnlinje (§6).
 
 **Commit-id:** registeret tar alltid hele id-en (40 tegn). Finn den med `git rev-parse HEAD` (eller `git rev-parse <gren eller kort id>`) i repoet på verten.
 
@@ -98,62 +111,69 @@ Bruk `--manifest-stdin` og send filen inn på stdin: `--manifest-file` leses **i
 - **Node 22, git og Docker Compose v2 på verten** (ikke i en container: utføreren nekter da med `running_in_container`).
 - Kjør den som en bruker som **eier repoet og har docker-tilgang**. Med `sudo` fra eieren godtar git repoet; kjører du som en annen bruker, får du `git_unsafe_directory`. Miljøvariabler forsvinner gjennom `sudo`: bruk da flaggene (`--env-file`, `--state-dir`).
 - Arbeidstreet må være **nøyaktig commiten** (ingen endrede eller utrackede filer), og utgivelsens commit må være sjekket ut.
-- **Anbefalt:** kjør utføreren fra en egen, gjennomgått utsjekk (f.eks. `main`) og pek på utsjekken med kandidaten: `<verktøy-utsjekk>/ops/release/release-exec.sh deploy --repo <utsjekk med kandidaten> …`. Da kan ikke kandidatens egen kode endre verktøyet som vurderer den.
-- Tilstandsmappen (standard `<repo>/../jarvis-release-state`, ellers `JARVIS_RELEASE_STATE_DIR`/`--state-dir`) ligger **utenfor** repoet og må være **den samme hver gang** (journal, lokal LKG-kopi, salt til konfig-hashen, eksporter av commitene, lås). Ingenting der inneholder verdier fra `.env`.
+- **Kjør alltid utføreren fra en egen, gjennomgått utsjekk** (f.eks. `main` i en egen mappe eller et `git worktree`) og pek på utsjekken med kandidaten: `<verktøy>/ops/release/release-exec.sh <kommando> --repo <utsjekk med kandidaten> …`. Aldri fra utsjekken med kandidaten: da nektes `deploy` (`tool_in_candidate_checkout`), og de andre kommandoene varsler.
+- Tilstandsmappen (standard `<repo>/../jarvis-release-state`, ellers `JARVIS_RELEASE_STATE_DIR`/`--state-dir`) ligger **utenfor** repoet og må være **den samme hver gang** for samme compose-prosjekt (journal, lokal LKG-kopi, salt til konfig-hashen, eksporter av commitene, lås: to ulike mapper kunne byttet samme prosjekt samtidig). Ingenting der inneholder verdier fra `.env`. Filene: `journal.json` (pågående operasjon), `lkg.json` og reservekopien `lkg.bak.json`, `running.json` (det utføreren sist satte i drift, kun etter et vellykket bytte) og `pending-rollback.json` (tilbakerullinger registeret ikke fikk). Gjenopprettes databasen fra en kopi uten utgivelsene, bruk en ny `--state-dir` og registrer en ny grunnlinje.
 - Bruker du override-filer (f.eks. `infra/backup/docker-compose.backup-status.yml` eller job-runner-overriden), oppgi **alle** med `--compose-file` (også `infra/local/docker-compose.yml`); ellers nektes utrullingen (`compose_files_mismatch`) i stedet for å fjerne overriden stille.
 - **Aldri `docker image prune -a` eller `docker system prune -a`:** de sletter LKG-image-ene (og `migrate`-imaget). Utføreren nekter da (`lkg_image_missing`/`register_image_missing`) i stedet for å bygge noe. Vanlig `docker image prune` (kun uten tagg) er trygt. Gamle kandidat-tagger (`localhost/jarvis-release/*:c-…`) ryddes ikke automatisk (`DEFERRED`).
 
 ### 5.2 Kommandoer
 
 ```
-ops/release/release-exec.sh status
-ops/release/release-exec.sh baseline [--manual-baseline] [--apply --confirm <tenant_id>]
-ops/release/release-exec.sh deploy --release <id> --stage canary|full [--with-migrations] [--apply --confirm <tenant_id>]
-ops/release/release-exec.sh rollback [--release <id>] [--reason <årsak>] [--apply --confirm <tenant_id>]
+<verktøy>/ops/release/release-exec.sh status --repo <repo>
+<verktøy>/ops/release/release-exec.sh baseline [--manual-baseline] --repo <repo> [--apply --confirm <tenant_id>]
+<verktøy>/ops/release/release-exec.sh deploy --release <id> --stage canary|full [--with-migrations] --repo <repo> [--apply --confirm <tenant_id>]
+<verktøy>/ops/release/release-exec.sh rollback [--release <id>] [--reason <årsak>] --repo <repo> [--apply --confirm <tenant_id>]
 ```
 
-Windows (PowerShell): `powershell -File ops\release\release-exec.ps1 <kommando> …`. Felles valg: `--repo`, `--env-file`, `--compose-file` (kan gjentas), `--state-dir`, `--health-timeout` (300 s), `--settle` (30 s), `--poll-ms`. Miljø: `JARVIS_ENV_FILE`, `JARVIS_COMPOSE_FILE`, `JARVIS_RELEASE_STATE_DIR`. **Alt er tørrkjøring uten `--apply --confirm <tenant_id>`.**
+Windows (PowerShell): `powershell -File <verktøy>\ops\release\release-exec.ps1 <kommando> --repo <repo> …`. Felles valg: `--repo`, `--env-file`, `--compose-file` (kan gjentas), `--state-dir`, `--health-timeout` (300 s), `--settle` (30 s), `--poll-ms`. Miljø: `JARVIS_ENV_FILE`, `JARVIS_COMPOSE_FILE`, `JARVIS_RELEASE_STATE_DIR`. **Alt er tørrkjøring uten `--apply --confirm <tenant_id>`.**
 
 Exit-koder: `0` ok · `1` utført (utrulling eller rollback), men **ikke registrert** (utskriften gir kommandoen for hånd) · `2` bruksfeil · `3` avvist (eller intern feil), ingenting byttet · `4` **rollback feilet**, eller intern feil etter at noe kan være byttet (sjekk `status`, rett opp) · `5` utrullingen feilet og er **rullet tilbake**.
 
 ### 5.3 Hva `deploy` gjør
 
 **Forhåndssjekk (endrer ingenting, også uten `--apply`):**
-1. Ingen uferdig operasjon i journalen; rent arbeidstre; HEAD er utgivelsens commit; register-kallene kjøres i LKG-imaget (aldri i kandidaten).
-2. LKG finnes, commiten finnes lokalt, og LKG-image-ene finnes. `deploy` krever også den **lokale** LKG-kopien i tilstandsmappen (`baseline` skriver den): registeret leses aldri med kandidatens compose-filer.
-3. Compose-prosjektnavnet og tjenestesettet er uendret (også hvilke tjenester som kjører hele tiden), ingen endring i ikke-bygde tjenester, nettverk, volumer eller andre filer i `infra/local/` enn compose, env-generatoren, profiler, Dockerfiles og seccomp, og i de bygde tjenestene ingen endring i felt som gir rettigheter eller vertstilgang (`volumes`, `privileged`, `cap_*`, `security_opt`, `user`, `ports`, `networks`, `build` m.fl.) og ingen fjernet helsesjekk. Miljø og kommando kan endres. (Ellers: rull ut for hånd og registrer en ny grunnlinje.)
-4. Registerets port (trinn autorisert, ikke tilbakerullet, frys, budsjett, flagg).
-5. Migrasjoner siden LKG: ingen fjernet eller endret, ingen **brytende** (se §5.5), databasen har ikke noe utgivelsen mangler, og nye (additive) migrasjoner krever `--with-migrations`.
+1. Utføreren kjøres ikke fra utsjekken den vurderer; ingen uferdig operasjon i journalen; rent arbeidstre; HEAD er utgivelsens commit; register-kallene kjøres i LKG-imaget (pinnet til image-id, aldri i kandidaten). Uregistrerte tilbakerullinger registreres først (ellers `rollback_unrecorded`).
+2. LKG finnes, commiten finnes lokalt, og LKG-image-ene finnes. `deploy` krever også den **lokale** LKG-kopien i tilstandsmappen (`baseline` skriver den): registeret leses aldri med utsjekkens compose-filer.
+3. Compose sammenlignes på begge sider med de samme variablene som bygg og drift bruker, og uinterpolert. **Kun `environment` kan endres** i de bygde tjenestene (ellers `privilege_change_requires_manual_update`; også variabler som styrer hvilken kode som lastes eller hvor trafikken går). Ingen nye vertsvariabler (`new_host_variable_requires_manual_update`), ingen endring i `JARVIS_EV_*`/`JARVIS_CONSTITUTION*`, ingen bruk av `localhost/jarvis-release/`, uendret prosjektnavn og tjenestesett, uendrede andre tjenester, nettverk og volumer, og uendrede filer compose leser (Dockerfiles, seccomp m.fl.; i `infra/local/` kan bare compose-filen, env-generatoren og profilene endres). Ellers: rull ut for hånd og registrer en ny grunnlinje. Vaktene er et ekstra lag: innholdsregelen (§4) stopper allerede enhver endring i `infra/`.
+4. Registerets port: trinn autorisert, ikke tilbakerullet, frys, budsjett, flagg og **innholdet** (§4).
+5. Migrasjoner siden LKG: ingen fjernet eller endret, ingen **brytende** (se §5.5), databasen har ikke noe utgivelsen mangler, og nye migrasjoner krever klasse E2 og `--with-migrations`.
 6. Postgres kjører, og tjenestene er laget med de samme compose-filene.
 
 **Med `--apply`:**
 7. Bygger kandidaten under **egne** image-navn (kjørende tjenester og tagger røres ikke).
-8. Porten registrerer utrullingen **atomisk før noe byttes** (`record deploy --gated`). Avslag = ingenting byttet.
-9. Migrerer (kandidatens `migrate`), bytter til kandidatens image-er og starter de langtkjørende tjenestene (`up -d --no-build --no-deps --force-recreate`).
-10. Venter til **alle** kjører nøyaktig kandidatens image-er, er friske (der de har helsesjekk; `worker` har ingen) og ikke starter om gjennom `--settle`, innen `--health-timeout`.
-11. Registrerer et sunt manifest; `--stage full` gjør det til **last-known-good**.
+8. Forhåndssjekken gjentas (frys, budsjett, trinn; uten å bruke budsjett) **før** kandidaten kjører noe med nøklene (`migrate --plan`).
+9. Porten registrerer utrullingen **atomisk før noe byttes** (`record deploy --gated`). Avslag = ingenting byttet. Et avbrudd (Ctrl-C) før migreringen gir også ingenting byttet (utrullingen er da registrert og teller i budsjettet).
+10. Migrerer (kandidatens `migrate`), bytter til kandidatens image-er og starter de langtkjørende tjenestene (`up -d --no-build --no-deps --force-recreate`).
+11. Venter til **alle** kjører nøyaktig kandidatens image-er, er friske (der de har helsesjekk; `worker` har ingen) og ikke starter om gjennom `--settle`, innen `--health-timeout`.
+12. Registrerer et sunt manifest; `--stage full` gjør det til **last-known-good**.
 
-Feiler noe fra steg 9, rulles det **automatisk** tilbake: LKG-image-id-ene tagges tilbake, tjenestene startes med **LKG-commitens egne compose-filer**, helsesjekkes, og utfallet registreres (`unhealthy` + tilbakerulling med `health_check_failed`; etter Ctrl-C, `kill` eller brutt SSH-økt med `owner_decision`, uten usunt manifest). Går også rollbacken galt: exit 4 med de eksakte kommandoene for hånd, og `rollback --apply` kan kjøres igjen.
+Feiler noe fra steg 10, rulles det **automatisk** tilbake: LKG-image-id-ene tagges tilbake, tjenestene startes med **LKG-commitens egne compose-filer**, helsesjekkes, og utfallet registreres (`unhealthy` + tilbakerulling med `health_check_failed`; etter Ctrl-C, `kill` eller brutt SSH-økt med `owner_decision`, uten usunt manifest). Går også rollbacken galt: exit 4 med de eksakte kommandoene for hånd, og `rollback --apply` kan kjøres igjen.
 
 Dør utføreren midt i byttet (strømbrudd, `kill -9`), nektes neste utrulling (`unfinished_operation`) til `rollback --apply` har satt LKG tilbake.
 
 ### 5.4 Rollback
 
-`rollback` angrer **den siste utrullingen**: en avbrutt fullføres til sin LKG; etter en vellykket utrulling går tjenestene tilbake til forrige LKG, og tilbakerullingen registreres (commiten kan da ikke gå videre). Står tjenestene allerede på LKG og er ikke `unhealthy`, byttes ingenting (en usunn LKG startes på nytt). Er utførerens egne tilstandsfiler ødelagt, nekter `deploy`; `rollback --apply` virker likevel og skriver dem på nytt. Rollback blokkeres aldri av frys eller budsjett, og virker med registeret nede (lokal LKG-kopi; utføreren skriver ut kommandoen for det som må registreres for hånd, og avslutter med `1`). Med utgivelsesflagget **av** settes tjenestene også tilbake, men registeret nekter å skrive tilbakerullingen (`release_plane_off`): slå flagget på og kjør kommandoen utskriften gir. Manuell rollback **nektes** når migrasjoner anvendt etter målet er brytende eller ukjente (`rollback_blocked_breaking_migration`, `applied_migration_unknown`): gammel kode virker ikke mot det skjemaet. Databasen rulles aldri tilbake, og `.env` heller ikke: en advarsel (`config_drift_since_lkg`) sier når oppsettet er endret siden LKG.
+`rollback` angrer **det utføreren sist satte i drift** (`running.json`; mislykkede forsøk endrer den ikke), eller en avbrutt utrulling. Tilbake går det til forrige LKG, og tilbakerullingen registreres (commiten kan da ikke gå videre). Rollback sier bare «ingenting å gjøre» når utføreren **vet** at det som er satt i drift er målet; ellers, og når de kjørende containerne ikke er dem utføreren satte i drift, avslås den (`release_undetermined`): oppgi `--release`. En ukjent `--release` avslås (`release_unknown`, eller `release_unverified` når registeret ikke kan leses), og en feil `--confirm` stopper før noe byttes (`confirm_mismatch`).
+
+Fikk registeret ikke tilbakerullingen, lagres den i `pending-rollback.json`: neste `deploy`, `rollback` eller `baseline` registrerer den først, den commiten velges aldri som mål, og `deploy` nektes (`rollback_unrecorded`) til det er gjort. Er listen uleselig, kreves `--release`.
+
+Er utførerens egne tilstandsfiler ødelagt, nekter `deploy`; `rollback --apply` virker likevel (reservekopien `lkg.bak.json`) og skriver dem på nytt. Rollback blokkeres aldri av frys eller budsjett, og virker med registeret nede (lokal LKG-kopi; utføreren skriver ut kommandoen for det som må registreres for hånd, og avslutter med `1`). Verifiserer ikke registerkjeden, varsler utføreren: kontroller registeret før du bruker det til noe mer. Med utgivelsesflagget **av** settes tjenestene også tilbake, men registeret nekter å skrive tilbakerullingen (`release_plane_off`): slå flagget på og kjør kommandoen utskriften gir. Manuell rollback **nektes** når migrasjoner anvendt etter målet er brytende eller ukjente (`rollback_blocked_breaking_migration`, `applied_migration_unknown`): gammel kode virker ikke mot det skjemaet. Databasen rulles aldri tilbake, og `.env` heller ikke: en advarsel (`config_drift_since_lkg`) sier når oppsettet er endret siden LKG.
 
 ### 5.5 Migrasjoner og kontraktfasen
 
-Utføreren ruller kun ut utgivelser der alle nye migrasjoner er **additive** (gammel kode virker videre under og etter byttet). Nektet (`migration_breaking`) er bl.a. `DROP`, `RENAME`, typeendring, `TRUNCATE`, dataendring i eksisterende tabeller, innstramming (`NOT NULL` uten standardverdi, nye begrensninger, unike indekser, `REVOKE`, RLS på eksisterende tabell) og **enhver setningstype skanneren ikke kjenner** (ukjent = brytende).
+Utføreren ruller kun ut utgivelser der alle nye migrasjoner er **additive** (gammel kode virker videre under og etter byttet). Nektet (`migration_breaking`) er bl.a. `DROP`, `RENAME`, typeendring, `TRUNCATE`, dataendring i eksisterende tabeller, innstramming (`NOT NULL` uten standardverdi, nye begrensninger, unike indekser, `REVOKE`, RLS på eksisterende tabell), kode som kjøres under migreringen (funksjonskall utenfor en liten liste, datamodifiserende CTE) og **enhver setningstype skanneren ikke kjenner** (ukjent = brytende). Migrasjonsfiler er i tillegg E3 etter konstitusjonen og krever minst E2, så i dag rulles utgivelser med migrasjoner **alltid ut for hånd**; skanneren vokter rollback (§5.4).
 
 En brytende endring (kontraktfasen) er en **egen utgivelse** etter at den additive er observert i minst `MIGRATION_CONTRACT_MIN_OBSERVATION_HOURS` (168 timer). **Observasjonsvinduet håndheves ikke av koden** (`migration-gate.ts` har ingen kaller i utgivelsesveien); det er ditt ansvar. Den ruller du ut for hånd (se `NAS_UPDATE_HF1_HF2.md`) og registrerer etterpå med `baseline --manual-baseline` (attestert av deg, ikke gått gjennom trinnene). Etter en slik utgivelse nekter utføreren rollback forbi den.
 
 ### 5.6 Vanlig rekkefølge
 
-1. **Grunnlinje** (én gang, og etter hver utrulling du gjør for hånd): `ops/release/release-exec.sh baseline --apply --confirm <t>` på commiten de kjørende image-ene er bygget fra (legg til `--manual-baseline` når en annen commit er sist kjent god).
-2. Sjekk ut kandidaten, og `ops/nas/release.sh plan --sha <sha> --class E0 --kind config --confirm <t>` (utgivelsen står i `shadow`).
+`release-exec.sh` under er verktøyet i din egen, gjennomgåtte utsjekk (§5.1), og alle kommandoene får `--repo <utsjekken med kandidaten>`.
+
+1. **Grunnlinje** (én gang, og etter hver utrulling du gjør for hånd): `release-exec.sh baseline --apply --confirm <t>` på commiten de kjørende image-ene er bygget fra (legg til `--manual-baseline` når en annen commit er sist kjent god).
+2. Sjekk ut kandidaten, og `ops/nas/release.sh plan --sha <sha> --class E1 --kind personality --confirm <t>` (utgivelsen står i `shadow`). Endrer commiten annet enn personlighetsfilen, rull den ut for hånd (§6).
 3. **Eval:** kjør gullstandarden for kandidaten med `request_id` `rel:<sha>` (et nytt forsøk får `rel:<sha>:2`; samme `request_id` gir samme kjøring) og en baseline-kjøring. Svarer en kjøring `status: "partial"`, kjør `continue_run` til den er `completed` **før** du åpner sammenligningen. Døm den blinde sammenligningen **ærlig**: bare `pass` låser opp. En `regression` eller `rejected_security` sperrer commiten også ved nytt forsøk; rett da kandidaten (ny commit). Se `WPEV4_EVAL_LAB.md`.
 4. **Staging:** `ops/nas/release.sh advance --release <id> --to staging --eval <evc_…> --review <ref> --confirm <t>`. Sammenligningen og referansen lagres; senere trinn trenger dem ikke på nytt (oppgir du en ANNEN sammenligning senere, avslås trinnet: `eval_mismatch`). Rull ut i staging selv om du har et slikt miljø, og `record deploy --stage staging`.
-5. **Canary:** `ops/nas/release.sh advance --release <id> --to canary --confirm <t>`, så `ops/release/release-exec.sh deploy --release <id> --stage canary --apply --confirm <t>` (først uten `--apply` for å se planen).
+5. **Canary:** `ops/nas/release.sh advance --release <id> --to canary --confirm <t>`, så `release-exec.sh deploy --release <id> --stage canary --apply --confirm <t>` (først uten `--apply` for å se planen).
 6. **Full:** `ops/nas/release.sh advance --release <id> --to full --confirm <t>` (er timebudsjettet brukt av canary, vent til neste UTC-time), så `release-exec.sh deploy --release <id> --stage full --apply --confirm <t>`.
 7. Ser du noe galt etterpå: `release-exec.sh rollback --apply --confirm <t> --reason <årsak>`.
 
@@ -161,10 +181,10 @@ Uten utføreren kan stegene 5-6 fortsatt gjøres for hånd: rull ut, `record dep
 
 ## 6. E2 (inntil godkjenningsflyten er koblet)
 
-En E2-utgivelse kan planlegges, men `advance` avslås alltid (`approval_flow_not_wired`), og utføreren ruller derfor aldri ut E2. Skal du rulle ut en E2-endring nå:
+En E2-utgivelse kan planlegges, men `advance` avslås alltid (`approval_flow_not_wired`), og utføreren ruller derfor aldri ut E2. Etter innholdsregelen (§4) gjelder det alt annet enn en ren personlighetsendring. Skal du rulle ut en slik endring nå:
 
 1. **Ikke** `plan` den. Rull den ut selv (utenfor registeret) og registrer versjonen som grunnlinje:
-   `ops/release/release-exec.sh baseline --manual-baseline --apply --confirm <t>` (eller `record manifest … --lkg --manual-baseline`).
+   `release-exec.sh baseline --manual-baseline --apply --confirm <t>` (eller `record manifest … --lkg --manual-baseline`).
    Den vises som attestert av eier, ikke gått gjennom trinnene.
 2. Har du alt planlagt den: `ops/nas/release.sh record abandon --release <id> --confirm <t>` **før** du registrerer noen `canary`- eller `full`-utrulling. En registrert slik utrulling (også en ikke autorisert) stenger forlating; da kan commiten ikke bli grunnlinje mens utgivelsen står åpen, og en tilbakerulling merker den som dårlig.
 
@@ -185,8 +205,7 @@ Registeret ruller ikke tilbake noe selv.
 ## 8. Kjente begrensninger
 
 **Utføreren:**
-- Utføreren er kode i repoet: kjører du den fra kandidatens utsjekk, kjører du kandidatens versjon av verktøyet (se §5.1).
-- Kandidatens compose-fil kan endre rettigheter for de bygde tjenestene (som ved en manuell utrulling). `check:containment` vokter den innsjekkede fila; se over compose-endringen før `--apply`.
+- Utføreren er kode i repoet. Den kan bare sjekke at den ikke ligger i `--repo`; at verktøyutsjekken din er en gjennomgått versjon, er ditt ansvar (§5.1).
 - Helse = containerens helsesjekk, omstarter og image-id. Ingen prøve av selve funksjonen (innlogging, samtale): se etter selv.
 - Tidsavbrudd i migreringen (30 min) stopper `docker compose run`, men engangscontaineren kan fortsette (`NOT VERIFIED`): sjekk `docker ps`. Migrasjonene er additive, så LKG virker uansett.
 - Svarer ikke registeret på det atomiske utrullingskallet, byttes ingenting; registeret kan likevel ha en utrullingsrad som aldri skjedde (den bruker en budsjettplass; ikke gjør noe med den).
@@ -194,7 +213,7 @@ Registeret ruller ikke tilbake noe selv.
 
 **Registeret:**
 - Utrullinger du gjør uten å registrere dem, telles ikke i budsjettet. Registeret kan ikke vite om dem.
-- Klassen og typen oppgis av deg; registeret kontrollerer bare gulvet. `--with-migrations` er din attestasjon; utføreren hever ikke klassen til E2 selv om utgivelsen har migrasjoner.
+- Klassen og typen oppgis av deg; `plan` og `advance` kontrollerer bare gulvet. Innholdet måles først ved utrulling (§4).
 - Helsedommen ved manuell registrering, utrullingene og review-referansen er attestert av deg.
 - Eval-laben kjører en **modell** gjennom ModelGateway i den installasjonen som kjører nå, ikke kandidatcommitens kode. Bindingen `rel:<sha>` i `request_id` er din attestasjon av at kjøringene gjelder denne utgivelsen. En endring i prompt, personlighet eller ruting måles derfor bare så langt kjøringene du starter faktisk bruker den (kandidat-evaluering uten sideeffekter hører til del c).
 - LKG må være en **annen commit** enn kandidaten. En ren konfigendring uten ny commit kan derfor bare gå gjennom registeret (som en ny utgivelse av samme commit) når det også finnes en sist kjent god for en annen commit, typisk en eldre; ellers avslås trinnet med `last_known_good_missing`.
@@ -211,5 +230,6 @@ Registeret ruller ikke tilbake noe selv.
 - Utføreren mot ekte Docker (testet mot en falsk `docker` og ekte git-repo og filer), og en ekte utrulling og rollback på eierens PC/NAS (D-550).
 - `release-exec.ps1` og utføreren på Windows.
 - `ops/nas/release.sh` mot ekte Docker (testet mot en falsk `docker` på PATH).
+- En compose `include:` fra en fjernkilde (innholdet kan endres mellom vaktens rendring og `up`): ikke bruk det.
 - Ekte konstitusjonssignatur (kun testnøkler); ekte SLO-kilder i drift.
 - At flaggene for de utvidede tjenestemålene når `migrate` på en ekte installasjon (kun compose-genereringen og profilvaktene er testet).

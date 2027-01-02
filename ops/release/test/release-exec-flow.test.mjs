@@ -644,6 +644,25 @@ describe.skipIf(process.platform === "win32")("release-exec: porter, hemmelighet
     expect((await deploy(world, release, "canary", APPLY)).code).toBe(0);
   });
 
+  it("utrulling nektes når utføreren kjøres fra utsjekken den vurderer; de andre kommandoene varsler", async () => {
+    const { world, release } = await ready();
+    const calls = world.docker().log.length;
+    const run = async (args) => {
+      const lines = [];
+      const code = await main([...args, "--repo", world.repo, "--state-dir", world.stateDir], { env: world.env, containerMarkers: [], toolDir: join(world.repo, "ops", "release"), out: () => undefined, warn: (line) => lines.push(line) });
+      return { code, stderr: lines.join("\n") };
+    };
+    for (const args of [["deploy", "--release", release, "--stage", "canary"], ["deploy", "--release", release, "--stage", "canary", ...APPLY]]) {
+      const refused = await run(args);
+      expect(refused.code, refused.stderr).toBe(3);
+      expect(refused.stderr).toContain("tool_in_candidate_checkout");
+    }
+    expect(world.docker().log.length).toBe(calls);
+    const status = await run(["status"]);
+    expect(status.code, status.stderr).toBe(0);
+    expect(status.stderr).toContain("advarsel: tool_in_candidate_checkout");
+  });
+
   it("en compose-fil utenfor repoet er en bruksfeil, og docker røres ikke", async () => {
     const { world, release } = await ready();
     const outside = join(world.dir, "utenfor.yml");
