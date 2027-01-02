@@ -130,6 +130,22 @@ describe("D-351: MeshToolExecutor sin output-grense", () => {
     expect(output.summary_no).toBe(`${"y".repeat(cutAt - 1)}…[avkortet]`);
   });
 
+  it("preview deler aldri et surrogatpar (tegn utenfor grunnplanet nøyaktig ved kuttgrensen), verken uten eller med `summary_no`", async () => {
+    const loneSurrogate = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+    const prefix = "{\"blob\":\"".length;
+    // Uten `summary_no`: kuttet på 100 faller midt i paret.
+    const plain = { blob: `${"x".repeat(100 - prefix - 1)}😀${"x".repeat(200)}` };
+    const first = (await runClip(plain, 100)).output as { preview: string };
+    expect(first.preview).toBe(JSON.stringify(plain).slice(0, 99));
+    expect(first.preview).not.toMatch(loneSurrogate);
+    // Med `summary_no` (2 tegn): preview får 98, og paret står på grensen der.
+    const withSummary = { blob: `${"x".repeat(98 - prefix - 1)}😀${"x".repeat(200)}`, summary_no: "ok" };
+    const second = (await runClip(withSummary, 100)).output as { summary_no: string; preview: string };
+    expect(second.summary_no).toBe("ok");
+    expect(second.preview).toBe(JSON.stringify(withSummary).slice(0, 97));
+    expect(second.preview).not.toMatch(loneSurrogate);
+  });
+
   it("konstruktørens DEFAULT er 20_000 (parameteren utelatt helt) - samme grense som eksplisitt satt", async () => {
     const justUnderDefault = { blob: "x".repeat(19_900) };
     const executor = new MeshToolExecutor(fakeGatewayReturning(justUnderDefault), {}, undefined, [

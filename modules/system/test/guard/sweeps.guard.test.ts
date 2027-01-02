@@ -18,9 +18,9 @@ import { SYNTHETIC_RULES, syntheticWaiver } from "../support/synthetic.ts";
  * så rødbevisene avhenger verken av dagens rader, av datoen eller av hvor mange jobber som finnes i dag.
  */
 const PINNED = {
-  waivedJobs: 2,
-  digest: "6d499d344cd0756fabfd00e3e8933e236cebfb5e4c366fee4744fdc556bb6c8d",
-  proofDigest: "19ad62b5290992c1cf2ec3ab030b06ef3d616dc35397fb4202c729cde3926403"
+  waivedJobs: 0,
+  digest: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  proofDigest: "4334b3de9344e54ac789f3bcfe312a5dfda2466a1ac0a1474959eefc5aa55611"
 };
 
 const register = readConfig<SweepRegister>("sweeps.json");

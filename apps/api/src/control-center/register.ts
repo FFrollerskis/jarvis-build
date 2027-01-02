@@ -20,6 +20,7 @@ import { createFinanceCenter } from "./finance.ts";
 import { CONNECTOR_DEBT_SECTION_FLAG, createIntegrationCenter, type IntegrationCenterDeps } from "./integration.ts";
 import { createMemoryCenter } from "./memory.ts";
 import { createOperationsCenter } from "./operations.ts";
+import { POLICY_JOURNAL_FLAG } from "./policy-journal.ts";
 import { createPrivacyCenter } from "./privacy.ts";
 import type { PrivacyVisionSource } from "./privacy-vision.ts";
 import { createSecurityCenter, type SecurityCenterDeps } from "./security.ts";
@@ -210,6 +211,8 @@ export function registerControlCenters(registry: ControlCenterRegistry, wiring: 
       ...(wiring.authority ? { authority: wiring.authority } : {}),
       ...(wiring.infraGate ? { infraGate: wiring.infraGate } : {}),
       ...(wiring.policyAudit ? { policyAudit: wiring.policyAudit } : {}),
+      // WP-WIRE1a: lesing av den varige policy-journalen - KUN med flagget eksakt `on` OG sluk `db` (`policyAudit` finnes bare når sluket er koblet). Ellers ingen nøkkel = ingen seksjon og ingen spørring (main).
+      ...(flagOn(wiring.env, POLICY_JOURNAL_FLAG) && wiring.policyAudit !== undefined ? { policyJournal: true as const } : {}),
       // WP-H2: per-binding tilbakekall-knapp i Autoritet-senteret - kun med JARVIS_CONTROL_AUTONOMY_REVOKE=on (uten flagg er senteret uendret fra H0).
       ...(flagOn(wiring.env, CONTROL_FEATURE_FLAGS.autonomyRevoke) ? { autonomyRevoke: true } : {}),
       // WP-AUTONOMY1: «Gjenopprett autonomi» - kun når grant-verktøyene faktisk er registrert (`main.ts` avgjør det fra den portstyrte miljø-kopien; `env` her er den RÅ kopien og brukes aldri til det).

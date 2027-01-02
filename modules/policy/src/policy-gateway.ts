@@ -452,7 +452,7 @@ export class PolicyGateway {
       action: request.toolCall?.action ?? "unknown",
       capability_class: request.toolCall?.capability_class ?? "unknown"
     });
-    return { decision, reason: decision === "DENY" ? outwardReason(reason) : reason, decision_id: decisionId };
+    return { decision, reason: outwardDecisionReason(decision, reason), decision_id: decisionId };
   }
 
   /**
@@ -521,6 +521,13 @@ export class PolicyGateway {
  */
 function outwardReason(reason: string): string {
   return reason.startsWith(AUTHORITY_RESOLVE_REASON_PREFIX) || reason.startsWith(APPROVAL_V2_REASON_PREFIX) ? clientSafeStoredReason(reason) : reason;
+}
+
+/**
+ * Den SAMME grensen for en avgjørelse som vises utenfor revisjonen, fra `authorize()` eller LAGRET i policy-journalen (WP-WIRE1a): kun avslag grovkornes; tillatelser står som de er. Alt annet enn `ALLOW` regnes som avslag.
+ */
+export function outwardDecisionReason(decision: Decision, reason: string): string {
+  return decision === "ALLOW" ? reason : outwardReason(reason);
 }
 
 /**
