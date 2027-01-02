@@ -12,7 +12,8 @@ import { StateError, UNFINISHED_PHASES } from "./state.mjs";
  * atomisk (skriv-før-handling) -> migrasjoner -> bytt -> helsesjekk med frist -> registrer. Feiler noe etter porten, rulles det tilbake til NØYAKTIG siste kjente gode image-id-er og commitens egne compose-filer.
  * Rollback blokkeres aldri av frys eller budsjett. Ingenting her kjøres av api, worker eller en planlagt jobb (`check:containment`).
  *
- * Exit-koder: 0 = ok; 1 = utrullet, men ikke registrert; 2 = feil bruk; 3 = avvist, ingenting byttet; 4 = rollback feilet (må fikses for hånd); 5 = utrullingen feilet og er rullet tilbake.
+ * Exit-koder: 0 = ok; 1 = utført (utrulling eller rollback), men ikke registrert; 2 = feil bruk; 3 = avvist, ingenting byttet; 4 = rollback feilet eller uventet feil etter bytte (må fikses for hånd);
+ * 5 = utrullingen feilet og er rullet tilbake.
  */
 export const EXIT = Object.freeze({ ok: 0, unrecorded: 1, usage: 2, refused: 3, rollbackFailed: 4, rolledBack: 5 });
 
@@ -114,6 +115,8 @@ export function offsiteStatus(envFile, env) {
 export function createEngine(deps) {
   const { repoRoot, composeRel, git, docker, register, trusted, state, envFile, env, out, warn, now, sleep, abortSignal, timing } = deps;
   const temporaryDirs = [];
+  /** Sant fra det øyeblikket noe KAN være byttet: en uventet feil etter det må aldri meldes som «ingenting byttet». */
+  let mayHaveSwitched = false;
 
   const composeFiles = (root) => composeRel.map((rel) => join(root, ...rel.split("/")));
   const checkout = (project) => ({ files: composeFiles(repoRoot), project });
@@ -274,6 +277,9 @@ export function createEngine(deps) {
 
     const lkgDir = await exportCommit(lkg.git_sha, temporary);
     const headDir = await exportCommit(head, temporary);
+    // Uten `-p` velger compose navnet selv: endrer commiten det, ville utrullingen startet et NYTT prosjekt ved siden av det kjørende.
+    const lkgProject = (await render(lkgDir, undefined)).config.name;
+    if (lkgProject !== project) throw new Refusal(["project_name_changed"], [`compose-prosjektet er «${project}» i commiten og «${lkgProject}» i LKG: rull ut for hånd og registrer en ny grunnlinje`]);
     const before = await render(lkgDir, project);
     const after = await render(headDir, project);
     const services = servicesOf(after.config);
@@ -437,6 +443,17 @@ export function createEngine(deps) {
     }
   }
 
+  /** `:lkg`-taggene holder imagene i live mot `docker image prune`; en feil her endrer ikke utfallet av noe som alt er registrert. */
+  async function tryTagLkg(names, images) {
+    for (const name of names) {
+      try {
+        await docker.tag(images[name], `${LOCAL_TAG}/${name}:lkg`);
+      } catch (error) {
+        warn(`advarsel: imaget for ${name} fikk ikke lkg-taggen (${error?.code ?? "error"}); ikke slett det med «docker image prune»`);
+      }
+    }
+  }
+
   async function rollbackAfterFailure(plan, journal, entry, error, confirm) {
     const code = typeof error?.code === "string" && /^[a-z_]{1,64}$/.test(error.code) ? error.code : "deploy_error";
     warn(`utrullingen feilet (${code}${error?.detail ? `: ${error.detail}` : ""}); ruller tilbake til ${short(plan.lkg.git_sha)}`);
@@ -497,6 +514,7 @@ export function createEngine(deps) {
     }
     if (!gate.allowed || !gate.recorded) stop(gate.reasons[0] ?? "gate_refused", `porten sa nei (${gate.reasons.join(", ")}); ingenting er byttet`);
 
+    mayHaveSwitched = true;
     try {
       journal("migrating");
       const migrated = await docker.runOneShot(candidate, "migrate", [], { timeoutMs: MIGRATE_TIMEOUT_MS });
@@ -530,7 +548,7 @@ export function createEngine(deps) {
     }
     if (plan.stage === "full") {
       tryWriteJournal(() => state.writeLkg({ git_sha: plan.head, release_id: plan.releaseId, ...entry.manifest, recorded_at: new Date(now()).toISOString() }));
-      for (const name of plan.services.built) await docker.tag(images[name], `${LOCAL_TAG}/${name}:lkg`);
+      await tryTagLkg(plan.services.built, images);
     }
     tryWriteJournal(() => {
       journal("done");
@@ -552,19 +570,22 @@ export function createEngine(deps) {
   }
 
   /** En ødelagt tilstandsfil i utføreren selv må aldri blokkere rollback eller status: de fortsetter med det registeret og docker viser (deploy og baseline nekter). */
-  function optionalState(read, without) {
+  function optionalState(read, without, damaged = () => undefined) {
     try {
       return read();
     } catch (error) {
       if (!(error instanceof StateError)) throw error;
       warn(`advarsel: ${error.code}; fortsetter uten ${without}`);
+      damaged();
       return null;
     }
   }
 
   /** Rollback = angre siste utrulling. Uten `--release` gjelder den avbrutte (eller sist fullførte) utrullingen i journalen, ellers går tjenestene bare tilbake til LKG. */
   async function rollback({ releaseId: requested, reason, apply, confirm }) {
-    const journalled = optionalState(() => state.journal(), "journalen");
+    let stateDamaged = false;
+    const markDamaged = () => { stateDamaged = true; };
+    const journalled = optionalState(() => state.journal(), "journalen", markDamaged);
     const unfinished = journalled && UNFINISHED_PHASES.includes(journalled.phase) && journalled.lkg ? journalled : null;
     const { config } = await render(repoRoot, undefined);
     const project = config.name;
@@ -572,7 +593,7 @@ export function createEngine(deps) {
     const stillRunning = (images) => running.every(({ name, containers }) => containers.length > 0 && containers.every((c) => c?.image === images?.[name]));
     const lastDeploy = journalled?.op === "deploy" && ["done", "deployed_unrecorded"].includes(journalled.phase) && stillRunning(journalled.manifest?.images) ? journalled : null;
     const releaseId = requested ?? unfinished?.release_id ?? lastDeploy?.release_id ?? null;
-    const local = optionalState(() => state.lkg(), "den lokale LKG-kopien");
+    const local = optionalState(() => state.lkg(), "den lokale LKG-kopien", markDamaged);
     trusted.ctx = await earlyContext(config, !apply, local);
     let answer = null;
     const unreadable = (code) => warn(`registeret kan ikke leses (${code}); bruker den lokale kopien`);
@@ -598,9 +619,17 @@ export function createEngine(deps) {
     await assertImagesPresent(target.images, services.built, "lkg_image");
     const states = await runningStates(checkout(project), services.longRunning);
     assertComposeFiles(states);
-    const atTarget = states.every(({ name, containers }) => containers.length > 0 && containers.every((c) => c?.image === target.images[name] && c.status === "running"));
+    const atTarget = states.every(({ name, containers }) => containers.length > 0 && containers.every((c) => c?.image === target.images[name] && c.status === "running" && c.health !== "unhealthy"));
     if (atTarget && !unfinished) {
       out(`tjenestene kjører allerede last-known-good ${target.git_sha}: ingenting å gjøre`);
+      // Ødelagte tilstandsfiler skrives på nytt fra det som faktisk kjører, ellers ville de blokkert all videre utrulling.
+      if (apply && stateDamaged) {
+        tryWriteJournal(() => {
+          state.writeLkg(pickLkg(target));
+          state.writeJournal({ op: "rollback", phase: "rolled_back", release_id: releaseId, stage: null, git_sha: releaseSha, lkg: pickLkg(target) });
+        });
+        out("utførerens tilstandsfiler er skrevet på nytt");
+      }
       if (requested) warn(`utgivelsen ${requested} er IKKE merket som tilbakerullet av dette; skal den ikke videre: ops/nas/release.sh record rollback --release ${requested} --reason ${reason ?? "owner_decision"} --confirm <tenant_id>`);
       return EXIT.ok;
     }
@@ -614,6 +643,7 @@ export function createEngine(deps) {
       return EXIT.ok;
     }
     const entry = { op: "rollback", release_id: releaseId, stage: unfinished?.stage ?? null, git_sha: releaseSha, lkg: pickLkg(target) };
+    mayHaveSwitched = true;
     tryWriteJournal(() => state.writeJournal({ ...entry, phase: "rolling_back" }));
     try {
       await restore({ lkg: target, lkgDir: targetDir, config: rendered.config, project });
@@ -624,13 +654,13 @@ export function createEngine(deps) {
     }
     const drift = configHash(rendered.canonical, state.salt()) !== target.config_hash;
     if (drift) warn("advarsel: config_drift_since_lkg (oppsettet eller env-filen er endret siden LKG; imagene er likevel nøyaktig LKG)");
-    if (releaseId) await recordOutcome({ releaseId, sha: releaseSha, unhealthy: false, manifest: null, reason: reason ?? "owner_decision", confirm });
+    const missed = releaseId ? await recordOutcome({ releaseId, sha: releaseSha, unhealthy: false, manifest: null, reason: reason ?? "owner_decision", confirm }) : [];
     tryWriteJournal(() => {
       state.writeLkg(pickLkg(target));
       state.writeJournal({ ...entry, phase: "rolled_back" });
     });
     out(`rullet tilbake til ${target.git_sha}`);
-    return EXIT.ok;
+    return missed.length > 0 ? EXIT.unrecorded : EXIT.ok;
   }
 
   /** Nekter rollback når migrasjonene anvendt siden målet har brytende setninger: gammel kode virker da ikke mot dette skjemaet. */
@@ -690,9 +720,11 @@ export function createEngine(deps) {
     }
     const manifest = { images, config_hash: configHash(rendered.canonical, state.salt()), migration_head: migrationHead };
     await asRefusal(() => register.recordManifest({ sha: head, health: "healthy", lkg: true, manualBaseline, manifest, confirm }));
-    for (const name of services.built) await docker.tag(images[name], `${LOCAL_TAG}/${name}:lkg`);
-    state.writeLkg({ git_sha: head, release_id: null, ...manifest, recorded_at: new Date(now()).toISOString() });
-    state.writeJournal({ op: "baseline", phase: "done", release_id: null, stage: null, git_sha: head });
+    await tryTagLkg(services.built, images);
+    tryWriteJournal(() => {
+      state.writeLkg({ git_sha: head, release_id: null, ...manifest, recorded_at: new Date(now()).toISOString() });
+      state.writeJournal({ op: "baseline", phase: "done", release_id: null, stage: null, git_sha: head });
+    });
     out("registrert som last-known-good (attestert av eier, ikke gått gjennom trinnene)");
     out(`LKG ligger i registeret (kommer med i jarvis-dumpen i backup-settet); off-site: ${offsiteStatus(envFile, env)}`);
     return EXIT.ok;
@@ -731,5 +763,5 @@ export function createEngine(deps) {
     for (const dir of temporaryDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   };
 
-  return { deploy, rollback, baseline, status, cleanup };
+  return { deploy, rollback, baseline, status, cleanup, mayHaveSwitched: () => mayHaveSwitched };
 }

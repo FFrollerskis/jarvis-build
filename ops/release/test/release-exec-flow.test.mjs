@@ -346,7 +346,7 @@ describe.skipIf(process.platform === "win32")("release-exec: feil midt i byttet 
     expect((await deploy(world, release, "canary", APPLY)).code).toBe(0);
     world.setDocker((state) => { state.register.unavailable = true; });
     const result = await world.run(["rollback", "--release", release, ...APPLY]);
-    expect(result.code, result.all).toBe(0);
+    expect(result.code, result.all).toBe(1);
     expect(world.running()).toEqual(lkgImages);
     expect(result.stderr).toContain("registeret fikk IKKE hele utfallet");
     expect(result.stderr).toContain("record rollback");
@@ -470,7 +470,9 @@ describe.skipIf(process.platform === "win32")("release-exec: forhåndssjekken og
     expect((await deploy(world, release, "full", APPLY)).code).toBe(0);
     world.setDocker((state) => { state.register.unavailable = true; });
     const result = await world.run(["rollback", ...APPLY]);
-    expect(result.code, result.all).toBe(0);
+    // Utført, men registeret fikk den ikke: exit 1 og kommandoen for hånd.
+    expect(result.code, result.all).toBe(1);
+    expect(result.stderr).toContain("registrer for hånd");
     expect(world.running()).toEqual(lkgImages);
   });
 
@@ -617,5 +619,92 @@ describe.skipIf(process.platform === "win32")("release-exec: porter, hemmelighet
     expect(status.stdout).toContain(`registerets LKG: ${world.firstSha}`);
     expect(status.stdout).toContain("api: running/healthy (ikke LKG)");
     expect(status.stdout).toContain("off-site: OFFSITE_NOT_CONFIGURED");
+  });
+});
+
+describe.skipIf(process.platform === "win32")("release-exec: uventede feil, ødelagt tilstand og prosjektnavn", () => {
+  it("en commit som endrer compose-prosjektnavnet nektes før noe bygges", async () => {
+    const { world, release, lkgImages } = await ready({ files: { "infra/local/docker-compose.yml": { ...composeDoc(), name: "jarvis-ny" } } });
+    const result = await deploy(world, release, "canary", APPLY);
+    expect(result.code, result.all).toBe(3);
+    expect(result.stderr).toContain("project_name_changed");
+    expect(world.running()).toEqual(lkgImages);
+  });
+
+  it("en uventet feil før byttet gir exit 3; etter byttet exit 4 med beskjed om å sjekke status", async () => {
+    const { world, release, lkgImages } = await ready();
+    const run = async (throwOn) => {
+      const lines = [];
+      const guard = (line) => {
+        lines.push(line);
+        if (throwOn.test(line)) throw new Error("uventet");
+      };
+      const code = await main(["deploy", "--release", release, "--stage", "canary", ...APPLY, "--repo", world.repo, "--state-dir", world.stateDir, "--health-timeout", "2", "--settle", "0.1", "--poll-ms", "20"], {
+        env: world.env, containerMarkers: [], out: guard, warn: guard
+      });
+      return { code, all: lines.join("\n") };
+    };
+    const early = await run(/bygger kandidatimagene/);
+    expect(early.code, early.all).toBe(3);
+    expect(early.all).toContain("intern feil");
+    expect(early.all).not.toContain("KAN være byttet");
+
+    world.inject({ migrate_fails: true });
+    const late = await run(/utrullingen feilet/);
+    expect(late.code, late.all).toBe(4);
+    expect(late.all).toContain("noe KAN være byttet");
+    world.inject({ migrate_fails: false });
+    expect((await world.run(["rollback", ...APPLY])).code).toBe(0);
+    expect(world.running()).toEqual(lkgImages);
+  });
+
+  it("feil på lkg-taggen etter en registrert full utrulling endrer ikke utfallet", async () => {
+    const { world, sha, release } = await ready({ stage: "full" });
+    world.inject({ lkg_tag_fails: "after_up" });
+    const result = await deploy(world, release, "full", APPLY);
+    expect(result.code, result.all).toBe(0);
+    expect(result.stderr).toContain("fikk ikke lkg-taggen");
+    expect(world.docker().register.manifests.at(-1)).toMatchObject({ git_sha: sha, lkg: true });
+    expect(world.localLkg().current.git_sha).toBe(sha);
+  });
+
+  it("grunnlinjen står selv om lkg-taggen feiler", async () => {
+    const world = createWorld();
+    worlds.push(world);
+    world.startHost();
+    world.inject({ lkg_tag_fails: "always" });
+    const result = await world.run(["baseline", ...APPLY]);
+    expect(result.code, result.all).toBe(0);
+    expect(result.stderr).toContain("fikk ikke lkg-taggen");
+    expect(world.localLkg().current.git_sha).toBe(world.firstSha);
+  });
+
+  it("«ingenting å gjøre» gjelder ikke en usunn LKG: rollback starter den på nytt", async () => {
+    const { world, lkgImages } = await ready();
+    const before = world.containerIds();
+    world.setDocker((state) => { state.containers.api[0].health = "unhealthy"; });
+    const result = await world.run(["rollback", ...APPLY]);
+    expect(result.code, result.all).toBe(0);
+    expect(result.stdout).not.toContain("ingenting å gjøre");
+    expect(world.containerIds()).not.toEqual(before);
+    expect(world.running()).toEqual(lkgImages);
+  });
+
+  it("ødelagte tilstandsfiler skrives på nytt når det ikke er noe å rulle tilbake, og utrulling virker igjen", async () => {
+    const { world, release } = await ready();
+    writeFileSync(join(world.stateDir, "journal.json"), "{halv");
+    writeFileSync(join(world.stateDir, "lkg.json"), "{halv");
+    const blocked = await deploy(world, release, "canary");
+    expect(blocked.code).toBe(3);
+    expect(blocked.stderr).toContain("kjør «rollback --apply»");
+    const dry = await world.run(["rollback"]);
+    expect(dry.code, dry.all).toBe(0);
+    expect((await deploy(world, release, "canary")).code).toBe(3);
+    const repaired = await world.run(["rollback", ...APPLY]);
+    expect(repaired.code, repaired.all).toBe(0);
+    expect(repaired.stdout).toContain("ingenting å gjøre");
+    expect(repaired.stdout).toContain("tilstandsfiler er skrevet på nytt");
+    expect(world.localLkg().current.git_sha).toBe(world.firstSha);
+    expect((await deploy(world, release, "canary")).code).toBe(0);
   });
 });

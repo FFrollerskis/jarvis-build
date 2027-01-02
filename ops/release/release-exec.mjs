@@ -20,7 +20,7 @@ import { assertOutside, createState, StateError } from "./lib/state.mjs";
  *
  * Felles valg: --repo <mappe> --env-file <fil> --compose-file <fil> (kan gjentas) --state-dir <mappe> --health-timeout <sek> --settle <sek> --poll-ms <ms>
  * Miljø: JARVIS_ENV_FILE, JARVIS_COMPOSE_FILE, JARVIS_RELEASE_STATE_DIR. Se docs/runbooks/WPEV8_RELEASE_PLANE.md.
- * Exit: 0 ok · 1 utrullet, ikke registrert (eller intern feil) · 2 bruksfeil · 3 avvist, ingenting byttet · 4 rollback feilet · 5 utrulling feilet og er rullet tilbake.
+ * Exit: 0 ok · 1 utført, men ikke registrert · 2 bruksfeil · 3 avvist (eller intern feil), ingenting byttet · 4 rollback feilet, eller intern feil etter bytte · 5 utrulling feilet og er rullet tilbake.
  */
 class UsageError extends Error {}
 
@@ -172,11 +172,16 @@ export async function main(argv, options = {}) {
     if (error instanceof GitError || error instanceof DockerError || error instanceof StateError) {
       warn(`avslått: ${error.code}`);
       if (error.code === "git_unsafe_directory") warn("  git nekter fordi repoet eies av en annen bruker: kjør som eieren av repoet");
+      if (error.code === "journal_unreadable" || error.code === "local_lkg_unreadable") warn("  kjør «rollback --apply»: den leser registeret og skriver utførerens tilstandsfiler på nytt");
       return EXIT.refused;
     }
     // Kun feilklassen: meldingen kan bære verdier fra miljøet.
     warn(`intern feil: ${error?.name ?? "Error"} (meldingen gjengis ikke)`);
-    return EXIT.unrecorded;
+    if (engine?.mayHaveSwitched()) {
+      warn("noe KAN være byttet: kjør «status», og «rollback --apply» om nødvendig");
+      return EXIT.rollbackFailed;
+    }
+    return EXIT.refused;
   } finally {
     engine?.cleanup();
     clearInterval(heartbeat);

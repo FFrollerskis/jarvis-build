@@ -114,14 +114,14 @@ ops/release/release-exec.sh rollback [--release <id>] [--reason <årsak>] [--app
 
 Windows (PowerShell): `powershell -File ops\release\release-exec.ps1 <kommando> …`. Felles valg: `--repo`, `--env-file`, `--compose-file` (kan gjentas), `--state-dir`, `--health-timeout` (300 s), `--settle` (30 s), `--poll-ms`. Miljø: `JARVIS_ENV_FILE`, `JARVIS_COMPOSE_FILE`, `JARVIS_RELEASE_STATE_DIR`. **Alt er tørrkjøring uten `--apply --confirm <tenant_id>`.**
 
-Exit-koder: `0` ok · `1` utrullet og friskt, men ikke registrert (eller intern feil) · `2` bruksfeil · `3` avvist, ingenting byttet · `4` **rollback feilet** (rett opp for hånd) · `5` utrullingen feilet og er **rullet tilbake**.
+Exit-koder: `0` ok · `1` utført (utrulling eller rollback), men **ikke registrert** (utskriften gir kommandoen for hånd) · `2` bruksfeil · `3` avvist (eller intern feil), ingenting byttet · `4` **rollback feilet**, eller intern feil etter at noe kan være byttet (sjekk `status`, rett opp) · `5` utrullingen feilet og er **rullet tilbake**.
 
 ### 5.3 Hva `deploy` gjør
 
 **Forhåndssjekk (endrer ingenting, også uten `--apply`):**
 1. Ingen uferdig operasjon i journalen; rent arbeidstre; HEAD er utgivelsens commit; register-kallene kjøres i LKG-imaget (aldri i kandidaten).
 2. LKG finnes, commiten finnes lokalt, og LKG-image-ene finnes.
-3. Tjenestesettet er uendret, ingen endring i ikke-bygde tjenester, nettverk, volumer eller andre filer i `infra/local/` enn compose, env-generatoren, profiler, Dockerfiles og seccomp (ellers: rull ut for hånd og registrer en ny grunnlinje).
+3. Compose-prosjektnavnet og tjenestesettet er uendret, ingen endring i ikke-bygde tjenester, nettverk, volumer eller andre filer i `infra/local/` enn compose, env-generatoren, profiler, Dockerfiles og seccomp (ellers: rull ut for hånd og registrer en ny grunnlinje).
 4. Registerets port (trinn autorisert, ikke tilbakerullet, frys, budsjett, flagg).
 5. Migrasjoner siden LKG: ingen fjernet eller endret, ingen **brytende** (se §5.5), databasen har ikke noe utgivelsen mangler, og nye (additive) migrasjoner krever `--with-migrations`.
 6. Postgres kjører, og tjenestene er laget med de samme compose-filene.
@@ -139,7 +139,7 @@ Dør utføreren midt i byttet (strømbrudd, `kill -9`), nektes neste utrulling (
 
 ### 5.4 Rollback
 
-`rollback` angrer **den siste utrullingen**: en avbrutt fullføres til sin LKG; etter en vellykket utrulling går tjenestene tilbake til forrige LKG, og tilbakerullingen registreres (commiten kan da ikke gå videre). Står tjenestene allerede på LKG, skjer ingenting. Rollback blokkeres aldri av frys eller budsjett, og virker med registeret nede (lokal LKG-kopi; utføreren skriver ut kommandoen for det som må registreres for hånd). Manuell rollback **nektes** når migrasjoner anvendt etter målet er brytende eller ukjente (`rollback_blocked_breaking_migration`, `applied_migration_unknown`): gammel kode virker ikke mot det skjemaet. Databasen rulles aldri tilbake, og `.env` heller ikke: en advarsel (`config_drift_since_lkg`) sier når oppsettet er endret siden LKG.
+`rollback` angrer **den siste utrullingen**: en avbrutt fullføres til sin LKG; etter en vellykket utrulling går tjenestene tilbake til forrige LKG, og tilbakerullingen registreres (commiten kan da ikke gå videre). Står tjenestene allerede på LKG og er ikke `unhealthy`, byttes ingenting (en usunn LKG startes på nytt). Er utførerens egne tilstandsfiler ødelagt, nekter `deploy`; `rollback --apply` virker likevel og skriver dem på nytt. Rollback blokkeres aldri av frys eller budsjett, og virker med registeret nede (lokal LKG-kopi; utføreren skriver ut kommandoen for det som må registreres for hånd). Manuell rollback **nektes** når migrasjoner anvendt etter målet er brytende eller ukjente (`rollback_blocked_breaking_migration`, `applied_migration_unknown`): gammel kode virker ikke mot det skjemaet. Databasen rulles aldri tilbake, og `.env` heller ikke: en advarsel (`config_drift_since_lkg`) sier når oppsettet er endret siden LKG.
 
 ### 5.5 Migrasjoner og kontraktfasen
 

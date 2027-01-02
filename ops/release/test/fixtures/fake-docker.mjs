@@ -105,6 +105,7 @@ function breakJournal(state, when) {
 
 function up(state, m, services) {
   if (state.inject.break_journal?.when === "health") state.upped = true;
+  if (state.inject.lkg_tag_fails === "after_up") state.inject.lkg_tag_fails = "always";
   if (state.inject.fail_up_times > 0) {
     state.inject.fail_up_times -= 1;
     save(state);
@@ -294,6 +295,7 @@ if (argv[0] === "compose") {
   process.stdout.write(`${id}\n`);
 } else if (argv[0] === "image" && argv[1] === "tag") {
   const [source, target] = argv.slice(2);
+  if (state.inject.lkg_tag_fails === "always" && target.endsWith(":lkg")) fail("fake tag failure");
   const id = state.records[source] ? source : state.images[source];
   if (!id) fail(`No such image: ${source}`);
   state.images[target] = id;
