@@ -12,6 +12,7 @@ const facts = (overrides: Partial<EntityFacts> = {}): EntityFacts => ({
   org_roles: [],
   lifecycle_state: "active",
   ownership_relation: "owner_controlled",
+  tenant_kind: "business",
   ...overrides
 });
 
@@ -23,6 +24,8 @@ describe("MCE2 rene regler", () => {
       expect(entityDenial(facts({ ...broken, lifecycle_state: null, ownership_relation: "external" })), JSON.stringify(broken)).toBe("membership_inactive");
     }
     expect(entityDenial(facts({ lifecycle_state: null, ownership_relation: null }))).toBe("not_a_business");
+    // En profil alene er ikke nok: tenanten må selv være en virksomhet.
+    for (const tenant_kind of ["person", null]) expect(entityDenial(facts({ tenant_kind })), String(tenant_kind)).toBe("not_a_business");
     expect(entityDenial(facts({ ownership_relation: "external", lifecycle_state: "suspended" }))).toBe("external_entity");
     expect(entityDenial(facts({ ownership_relation: null }))).toBe("external_entity");
     for (const state of ["suspended", "offboarding", "archived", "delete_pending", "deleted"]) expect(entityDenial(facts({ lifecycle_state: state })), state).toBe("entity_not_active");

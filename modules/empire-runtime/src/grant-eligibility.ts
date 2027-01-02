@@ -17,9 +17,10 @@ export interface EntityFacts {
   readonly org_roles: readonly string[];
   readonly lifecycle_state: string | null;
   readonly ownership_relation: string | null;
+  readonly tenant_kind: string | null;
 }
 
-const NO_MEMBERSHIP: EntityFacts = Object.freeze({ exists: false, active: false, started: false, not_expired: false, membership_epoch: 0, role: "", org_roles: [], lifecycle_state: null, ownership_relation: null });
+const NO_MEMBERSHIP: EntityFacts = Object.freeze({ exists: false, active: false, started: false, not_expired: false, membership_epoch: 0, role: "", org_roles: [], lifecycle_state: null, ownership_relation: null, tenant_kind: null });
 
 export async function readEntityFacts(pool: pg.Pool, personId: string, entityId: string): Promise<EntityFacts> {
   return withTenantTransaction(pool, entityId, async (client) => {
@@ -39,13 +40,14 @@ export async function readEntityFacts(pool: pg.Pool, personId: string, entityId:
       role: row.role,
       org_roles: row.org_roles ?? [],
       lifecycle_state: null,
-      ownership_relation: null
+      ownership_relation: null,
+      tenant_kind: null
     };
     // Uten et brukbart medlemskap leses INGENTING mer fra virksomheten, heller ikke profilen.
     if (!membershipUsable(facts)) return facts;
-    const organization = await client.query("SELECT lifecycle_state, ownership_relation FROM organizations WHERE tenant_id = $1", [entityId]);
-    const profile = organization.rows[0] as { lifecycle_state: string; ownership_relation: string } | undefined;
-    return { ...facts, lifecycle_state: profile?.lifecycle_state ?? null, ownership_relation: profile?.ownership_relation ?? null };
+    const organization = await client.query("SELECT o.lifecycle_state, o.ownership_relation, t.kind FROM organizations o JOIN tenants t ON t.tenant_id = o.tenant_id WHERE o.tenant_id = $1", [entityId]);
+    const profile = organization.rows[0] as { lifecycle_state: string; ownership_relation: string; kind: string } | undefined;
+    return { ...facts, lifecycle_state: profile?.lifecycle_state ?? null, ownership_relation: profile?.ownership_relation ?? null, tenant_kind: profile?.kind ?? null };
   });
 }
 
@@ -56,10 +58,10 @@ function membershipUsable(facts: EntityFacts): boolean {
 
 export type EntityDenial = "membership_inactive" | "not_a_business" | "external_entity" | "entity_not_active";
 
-/** Medlemskap, deretter organisasjonsprofil, eierforhold og livssyklus. `undefined` = virksomheten kan inngå. */
+/** Medlemskap, deretter organisasjonsprofil på en virksomhetstenant (`tenants.kind = 'business'`), eierforhold og livssyklus. `undefined` = virksomheten kan inngå. */
 export function entityDenial(facts: EntityFacts): EntityDenial | undefined {
   if (!membershipUsable(facts)) return "membership_inactive";
-  if (facts.lifecycle_state === null) return "not_a_business";
+  if (facts.lifecycle_state === null || facts.tenant_kind !== "business") return "not_a_business";
   if (facts.ownership_relation !== "owner_controlled") return "external_entity";
   if (facts.lifecycle_state !== "active") return "entity_not_active";
   return undefined;

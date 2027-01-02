@@ -303,6 +303,21 @@ describe("MCE2 hva som kan inngå", () => {
     expect((await auditRows(db, w.home, "empire.composition_denied")).map((r) => r.reason)).toContain("external_entity");
   });
 
+  it("en organisasjonsprofil på en tenant som ikke er en virksomhet kan verken meldes inn, vises som egnet eller inngå i et grant", async () => {
+    const w = await world("annen-type", { join: false });
+    const [one] = w.entities as [string];
+    const personal = `${w.home}-privat`;
+    await seedBusiness(db.adminPool, personal, w.owner, { kind: "person" });
+    expect(reasonOf(await w.service.addEntity(w.caller, { entity_id: personal }))).toBe("not_a_business");
+    // Står den likevel i sammensetningen (skrevet utenom tjenesten), vurderes den på nytt ved hver lesing og utstedelse.
+    await w.service.addEntity(w.caller, { entity_id: one });
+    const empire = (await q("SELECT empire_id FROM empires WHERE tenant_id = $1", [w.home])).rows[0].empire_id as string;
+    await q("INSERT INTO empire_entities (entry_id, tenant_id, empire_id, entity_tenant_id, added_by, source) VALUES ($1, $2, $3, $4, $5, 'api')", [`ent_privat_${w.home}`, w.home, empire, personal, w.owner]);
+    const listed = await w.service.list(w.caller);
+    expect(listed.ok && listed.entities.find((e) => e.entity_id === personal)).toMatchObject({ eligible: false, blocked_by: "not_a_business", tier: null, lifecycle: null });
+    expect(reasonOf(await w.service.issueGrant(w.caller, { entity_ids: [one, personal] }))).toBe("not_a_business");
+  });
+
   it("uten et brukbart medlemskap leses ingenting annet fra virksomheten", async () => {
     const w = await world("lesing", { join: false });
     const closed = `${w.home}-lukket`;
