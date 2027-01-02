@@ -92,10 +92,15 @@ function composeRelative(repoRoot, files) {
   });
 }
 
+/** Filnavn og SQL-navn fra repoet skrives til eierens terminal: styretegn kan aldri skjule eller omskrive en linje. */
+const printable = (line) => String(line).replace(/\p{Cc}/gu, "?");
+
 export async function main(argv, options = {}) {
   const env = options.env ?? process.env;
-  const out = options.out ?? ((line) => console.log(line));
-  const warn = options.warn ?? ((line) => console.error(line));
+  const write = options.out ?? ((line) => console.log(line));
+  const report = options.warn ?? ((line) => console.error(line));
+  const out = (line) => write(printable(line));
+  const warn = (line) => report(printable(line));
   const controller = options.controller ?? new AbortController();
   let engine = null;
   let lock = null;

@@ -5,7 +5,7 @@ import { dirname, join, posix, sep } from "node:path";
 import { parseOffsiteConfig } from "../../backup/lib/offsite.mjs";
 import { scanMigrations } from "./migration-scan.mjs";
 import { RegisterError } from "./register.mjs";
-import { UNFINISHED_PHASES } from "./state.mjs";
+import { StateError, UNFINISHED_PHASES } from "./state.mjs";
 
 /**
  * WP-EV8 del b (HF2 §15): eierens utfører. Rekkefølgen er alltid: forhåndssjekk (skrivebeskyttet) -> bygg kandidaten under EGNE navn (kjørende tjenester og tagger røres ikke) -> porten registrerer utrullingen
@@ -170,8 +170,7 @@ export function createEngine(deps) {
    * Oppsettet for register-lesing FØR LKG er kjent: LKG fra den lokale kopien, ellers kjørende stacks `migrate`-image. Mangler også det, leses ingenting (`null`):
    * `compose run` ville BYGGET imaget fra utsjekken, altså kandidatkode med migreringsnøkkel, også i en tørrkjøring.
    */
-  async function earlyContext(config, temporary) {
-    const local = state.lkg();
+  async function earlyContext(config, temporary, local) {
     const fromLkg = local ? await trustedContext(local.current, config.name, temporary) : null;
     if (fromLkg !== null) return fromLkg;
     return (await docker.imageId(servicesOf(config).image("migrate"))) === null ? null : checkout(config.name);
@@ -263,7 +262,7 @@ export function createEngine(deps) {
   async function preflightDeploy({ releaseId, stage, withMigrations, confirm, temporary }) {
     assertNoUnfinished();
     const { head, project, config } = await headState();
-    trusted.ctx = await earlyContext(config, temporary);
+    trusted.ctx = await earlyContext(config, temporary, state.lkg());
     if (trusted.ctx === null) throw new Refusal(["register_image_missing"], ["migrate-imaget finnes ikke lokalt, og uten en lokal LKG leses ikke registeret; bygg det fra en utsjekk du stoler på: docker compose build migrate"]);
     const answer = await asRefusal(() => register.lkg(releaseId));
     const release = answer.release;
@@ -552,9 +551,20 @@ export function createEngine(deps) {
     return executeDeploy(plan, confirm);
   }
 
+  /** En ødelagt tilstandsfil i utføreren selv må aldri blokkere rollback eller status: de fortsetter med det registeret og docker viser (deploy og baseline nekter). */
+  function optionalState(read, without) {
+    try {
+      return read();
+    } catch (error) {
+      if (!(error instanceof StateError)) throw error;
+      warn(`advarsel: ${error.code}; fortsetter uten ${without}`);
+      return null;
+    }
+  }
+
   /** Rollback = angre siste utrulling. Uten `--release` gjelder den avbrutte (eller sist fullførte) utrullingen i journalen, ellers går tjenestene bare tilbake til LKG. */
   async function rollback({ releaseId: requested, reason, apply, confirm }) {
-    const journalled = state.journal();
+    const journalled = optionalState(() => state.journal(), "journalen");
     const unfinished = journalled && UNFINISHED_PHASES.includes(journalled.phase) && journalled.lkg ? journalled : null;
     const { config } = await render(repoRoot, undefined);
     const project = config.name;
@@ -562,8 +572,8 @@ export function createEngine(deps) {
     const stillRunning = (images) => running.every(({ name, containers }) => containers.length > 0 && containers.every((c) => c?.image === images?.[name]));
     const lastDeploy = journalled?.op === "deploy" && ["done", "deployed_unrecorded"].includes(journalled.phase) && stillRunning(journalled.manifest?.images) ? journalled : null;
     const releaseId = requested ?? unfinished?.release_id ?? lastDeploy?.release_id ?? null;
-    const local = state.lkg();
-    trusted.ctx = await earlyContext(config, !apply);
+    const local = optionalState(() => state.lkg(), "den lokale LKG-kopien");
+    trusted.ctx = await earlyContext(config, !apply, local);
     let answer = null;
     const unreadable = (code) => warn(`registeret kan ikke leses (${code}); bruker den lokale kopien`);
     if (trusted.ctx === null) unreadable("register_image_missing");
@@ -591,6 +601,7 @@ export function createEngine(deps) {
     const atTarget = states.every(({ name, containers }) => containers.length > 0 && containers.every((c) => c?.image === target.images[name] && c.status === "running"));
     if (atTarget && !unfinished) {
       out(`tjenestene kjører allerede last-known-good ${target.git_sha}: ingenting å gjøre`);
+      if (requested) warn(`utgivelsen ${requested} er IKKE merket som tilbakerullet av dette; skal den ikke videre: ops/nas/release.sh record rollback --release ${requested} --reason ${reason ?? "owner_decision"} --confirm <tenant_id>`);
       return EXIT.ok;
     }
     const targetContext = await trustedContext(target, project, !apply);
@@ -657,6 +668,8 @@ export function createEngine(deps) {
     for (const { name, containers } of states) {
       if (containers.length === 0 || containers.some((c) => c === null || c.image !== containers[0].image)) throw new Refusal(["baseline_not_running"], [name]);
       images[name] = containers[0].image;
+      // Utføreren sammenligner containerens image-id med `docker image inspect`: finnes den ikke i den formen, er grunnlinjen ubrukelig (bedre å si det nå).
+      if ((await docker.imageId(images[name])) !== images[name]) throw new Refusal(["baseline_image_missing"], [name]);
     }
     for (const name of services.built.filter((s) => !services.longRunning.includes(s))) {
       images[name] = await docker.imageId(services.image(name));
@@ -686,13 +699,13 @@ export function createEngine(deps) {
   }
 
   async function status() {
-    const journal = state.journal();
+    const journal = optionalState(() => state.journal(), "journalen");
     out(journal ? `siste operasjon: ${journal.op} i fasen ${journal.phase}${journal.code ? ` (${journal.code})` : ""}${journal.release_id ? `, utgivelse ${journal.release_id}` : ""}` : "siste operasjon: ingen");
-    const local = state.lkg();
+    const local = optionalState(() => state.lkg(), "den lokale LKG-kopien");
     out(local ? `lokal LKG: ${local.current.git_sha}` : "lokal LKG: ingen");
     const { config } = await render(repoRoot, undefined);
     const ctx = checkout(config.name);
-    trusted.ctx = await earlyContext(config, true);
+    trusted.ctx = await earlyContext(config, true, local);
     let lkg = local?.current ?? null;
     if (trusted.ctx === null) out("registeret: ikke lesbart (register_image_missing)");
     else {

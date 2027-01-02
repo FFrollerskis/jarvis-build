@@ -144,6 +144,12 @@ describe("tilstandsmappen", () => {
     expect(() => state.journal()).toThrow("journal_unreadable");
   });
 
+  it("en tilstandsmappe som ikke kan lages gir en tydelig kode, ikke en intern feil", () => {
+    const dir = temp();
+    writeFileSync(join(dir, "fil"), "x");
+    expect(() => createState({ dir: join(dir, "fil", "state") }).ensure()).toThrow("state_dir_unwritable");
+  });
+
   it("fasene der noe KAN være byttet, er nøyaktig disse", () => {
     expect(UNFINISHED_PHASES).toEqual(["migrating", "switching", "verifying", "recording", "rolling_back", "rollback_failed"]);
   });

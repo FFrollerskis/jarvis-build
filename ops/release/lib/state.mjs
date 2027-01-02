@@ -64,8 +64,12 @@ export function createState({ dir, now = () => new Date() }) {
   return {
     root,
     ensure() {
-      mkdirSync(root, { recursive: true, mode: 0o700 });
-      chmodSync(root, 0o700);
+      try {
+        mkdirSync(root, { recursive: true, mode: 0o700 });
+        chmodSync(root, 0o700);
+      } catch {
+        throw new StateError("state_dir_unwritable");
+      }
     },
     /** Kun ett utførerløp om gangen på verten. */
     lock() {

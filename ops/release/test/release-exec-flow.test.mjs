@@ -498,6 +498,51 @@ describe.skipIf(process.platform === "win32")("release-exec: forhåndssjekken og
     expect(events(world).filter((e) => e.type === "rollback")).toHaveLength(1);
   });
 
+  it("en ødelagt journal eller lokal LKG-fil blokkerer aldri rollback eller status (men utrulling nektes)", async () => {
+    const { world, release, lkgImages } = await ready();
+    world.inject({ kill_parent_after: 1 });
+    expect((await deploy(world, release, "canary", APPLY)).signal).toBe("SIGKILL");
+    writeFileSync(join(world.stateDir, "journal.json"), "{halv");
+    writeFileSync(join(world.stateDir, "lkg.json"), "{halv");
+    expect((await deploy(world, release, "canary", APPLY)).stderr).toContain("journal_unreadable");
+    const status = await world.run(["status"]);
+    expect(status.code, status.all).toBe(0);
+    expect(status.stderr).toContain("journal_unreadable");
+    const back = await world.run(["rollback", ...APPLY]);
+    expect(back.code, back.all).toBe(0);
+    expect(back.stderr).toContain("local_lkg_unreadable");
+    expect(world.running()).toEqual(lkgImages);
+  });
+
+  it("rollback --release som ikke gjør noe sier at utgivelsen fortsatt ikke er merket", async () => {
+    const { world, release } = await ready();
+    const result = await world.run(["rollback", "--release", release, ...APPLY]);
+    expect(result.code, result.all).toBe(0);
+    expect(result.stdout).toContain("ingenting å gjøre");
+    expect(result.stderr).toContain("IKKE merket som tilbakerullet");
+    expect(events(world).filter((e) => e.type === "rollback")).toEqual([]);
+  });
+
+  it("grunnlinjen nekter en container hvis image-id ikke lar seg slå opp", async () => {
+    const world = createWorld();
+    worlds.push(world);
+    world.startHost();
+    world.setDocker((state) => { state.containers.api[0].image = `sha256:${"b".repeat(64)}`; });
+    const result = await world.run(["baseline", ...APPLY]);
+    expect(result.code, result.all).toBe(3);
+    expect(result.stderr).toContain("baseline_image_missing");
+    expect(world.docker().register.manifests).toEqual([]);
+  });
+
+  it("styretegn fra argumenter og repoet skrives aldri til terminalen", async () => {
+    const { world } = await ready();
+    const err = [];
+    const code = await main(["status", "--repo", world.repo, "--env-file", join(world.dir, "x\u001b[2J\u009b31m")], { env: world.env, containerMarkers: [], out: () => undefined, warn: (line) => err.push(line) });
+    expect(code).toBe(2);
+    expect(err.join("\n")).toContain("x?[2J?31m");
+    expect(err.join("")).not.toMatch(/\p{Cc}/u);
+  });
+
   it("full disk etter en frisk utrulling: den registreres likevel og exit-koden er 0", async () => {
     const { world, sha, release } = await ready();
     world.inject({ break_journal: { when: "health", path: join(world.stateDir, "journal.json") } });
