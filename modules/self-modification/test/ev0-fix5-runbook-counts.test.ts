@@ -66,7 +66,8 @@ const delta = (from: Stage, to: Stage) => {
     exact: added.filter((r) => r.kind === "exact").length,
     dirPrefix: added.filter((r) => r.kind === "prefix" && r.value.endsWith("/")).length,
     familyPrefix: added.filter((r) => r.kind === "prefix" && !r.value.endsWith("/")).length,
-    basename: added.filter((r) => r.kind === "basename").length
+    basename: added.filter((r) => r.kind === "basename").length,
+    suffix: added.filter((r) => r.kind === "suffix").length
   };
 };
 /** WP-E3PP-tillegget: differansen mot fix-runde 5. */
@@ -110,7 +111,7 @@ const HARDENING_FRAGMENTS: readonly string[] = [
   // §1g (WP-E3SWEEP)
   `**${dS.regex} nye forankrede regex-mønstre og ${dS.roots} nye rot-forankrede kataloger** SIST i \`policy.ts\` (${SE.patterns} -> ${n.patterns})`,
   `**${dS.probes} nye fil-sonder** SIST i \`constitution.ts\` (${SE.probes} -> ${n.probes}) og **${dS.dirs} nye katalog-sonder** (${SE.dirProbes} -> ${n.dirProbes})`,
-  `**${dS.rules} regler** SIST i manifestet (${SE.rules} -> ${n.rules}): ${dS.dirPrefix} katalog-\`prefix\`-regler, ${dS.familyPrefix} familie-\`prefix\`-regler og ${dS.exact} \`exact\`-regler`,
+  `**${dS.rules} regler** SIST i manifestet (${SE.rules} -> ${n.rules}): ${dS.dirPrefix} katalog-\`prefix\`-regler, ${dS.familyPrefix} familie-\`prefix\`-regler, ${dS.exact} \`exact\`-regler, ${dS.basename} \`basename\`-regel og ${dS.suffix} \`suffix\`-regel`,
   `(${n.cap - n.rules} ledige under taket på ${n.cap})`,
   `regenerert med generatoren (${dS.rules} nye linjer)`,
   `De ${SE.probes}/${SE.dirProbes}/${SE.patterns}/${SE.rules} fra fix1-WP-E3PP står uendret FØRST`
@@ -156,8 +157,8 @@ function problems(text: string, fragments: readonly string[]): string[] {
 }
 
 describe("A: tallene dokumentene omtaler er lest fra koden og stadietallene er festet", () => {
-  it("A1: de endelige tallene (versjon 1): 684 fil-sonder, 50 katalog-sonder, 167 mønstre (117 regex + 47 rot-forankrede kataloger + 3 på alle nivåer), 591 manifestregler (209 under skjemaets tak på 800), 13 E3-handlinger hvorav 8 med sti-dekning", () => {
-    expect(n).toEqual({ probes: 684, dirProbes: 50, patterns: 167, roots: 47, names: 3, regex: 117, rules: 591, e3Actions: 13, withPaths: 8, cap: 800 });
+  it("A1: de endelige tallene (versjon 1): 717 fil-sonder, 51 katalog-sonder, 180 mønstre (129 regex + 48 rot-forankrede kataloger + 3 på alle nivåer), 622 manifestregler (178 under skjemaets tak på 800), 13 E3-handlinger hvorav 8 med sti-dekning", () => {
+    expect(n).toEqual({ probes: 717, dirProbes: 51, patterns: 180, roots: 48, names: 3, regex: 129, rules: 622, e3Actions: 13, withPaths: 8, cap: 800 });
   });
 
   it("A2: stadietallene (fix3, fix4, fix5 og WP-E3PP) er de festede prefiksene: lengdene i dokumentene er sha256-festede prefikser av listene i koden", () => {
@@ -184,9 +185,9 @@ describe("A: tallene dokumentene omtaler er lest fra koden og stadietallene er f
     // differansene dokumentene bruker: fix4 = 8 regex + 4 kataloger (12 mønstre), 35 sonder (31 navngitte + 4 representative), 4 katalogsonder, 35 regler (31 exact + 4 prefix); fix5 = 2 mønstre, 5 sonder, 5 regler; WP-E3PP (med WP-MC13b sine revisjonskjedefiler, begge kompletthetsgjennomgangenes filer og håndhevingsfilene fra WP-MC6b og WP-MC9, og sporet for skrivinger (WP-SECFIX25) og porten for utgående oppslag (WP-SECFIX29)) = 57 regex + 17 kataloger (74 mønstre), 404 sonder, 17 katalogsonder, 354 regler
     expect(d4).toEqual({ patterns: 12, roots: 4, regex: 8, probes: 35, dirs: 4, named: 31, rules: 35, exact: 31 });
     expect(d5).toEqual({ patterns: 2, probes: 5, rules: 5 });
-    expect(dE).toEqual({ patterns: 74, roots: 17, regex: 57, probes: 404, dirs: 17, rules: 354, exact: 312, dirPrefix: 18, familyPrefix: 23, basename: 1 });
-    // WP-E3SWEEP = 16 regex + 10 kataloger (26 mønstre), 113 sonder, 10 katalogsonder, 95 regler
-    expect(dS).toEqual({ patterns: 26, roots: 10, regex: 16, probes: 113, dirs: 10, rules: 95, exact: 78, dirPrefix: 10, familyPrefix: 7, basename: 0 });
+    expect(dE).toEqual({ patterns: 74, roots: 17, regex: 57, probes: 404, dirs: 17, rules: 354, exact: 312, dirPrefix: 18, familyPrefix: 23, basename: 1, suffix: 0 });
+    // WP-E3SWEEP = 28 regex + 11 kataloger (39 mønstre), 146 sonder, 11 katalogsonder, 126 regler
+    expect(dS).toEqual({ patterns: 39, roots: 11, regex: 28, probes: 146, dirs: 11, rules: 126, exact: 106, dirPrefix: 11, familyPrefix: 7, basename: 1, suffix: 1 });
   });
 
   it("A3: CODEOWNERS-utkastet har én linje pr. manifestregel (alle mønstrene er unike), og eksemplene i signeringsrunbooken er ekte linjer i utkastet", () => {
@@ -215,7 +216,7 @@ describe("B: begge runbooks sier nøyaktig det koden sier (F-3)", () => {
     expect(problems(read(SIGNING), SIGNING_FRAGMENTS)).toEqual([]);
   });
 
-  it("B3: ingen av de to runbookene beholder gamle sluttall (162/167 fil-sonder, 137/142 regler, 65/67 mønstre som «endelige»)", () => {
+  it("B3: ingen av de to runbookene beholder gamle sluttall (162/167/684 fil-sonder, 137/142/591 regler, 65/67 mønstre som «endelige»)", () => {
     for (const doc of [read(HARDENING), read(SIGNING)]) {
       expect(doc).not.toMatch(/\b162 fil-sonder\b/);
       expect(doc).not.toMatch(/\(137 regler/);
@@ -225,6 +226,8 @@ describe("B: begge runbooks sier nøyaktig det koden sier (F-3)", () => {
       expect(doc).not.toMatch(/\(142 regler/);
       expect(doc).not.toMatch(/\*\*67 hardkodede/);
       expect(doc).not.toMatch(/\*\*142 manifest-regler/);
+      expect(doc).not.toMatch(/\*\*684 fil-sonder\*\*|Manifestet dekker 684 /);
+      expect(doc).not.toMatch(/\(591 regler|\*\*591 manifest-regler/);
     }
   });
 });

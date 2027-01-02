@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect } from "vitest";
+import { readProductionSources, scanFrozenSurface, selfModificationMutators } from "../../../src/frozen.ts";
 import {
-  OwnerDevice, System, allowedKeys, defineFlow, probeRoute, readApiSources, readProductionSources, scanFrozenSurface, schedulerRows, selfModificationMutators, settleDailySchedulers, sleep,
+  OwnerDevice, System, allowedKeys, defineFlow, probeRoute, readApiSources, schedulerRows, settleDailySchedulers, sleep,
   sweepLiterals, unsettledSchedulerRows, until,
   type ApiHandle, type ManagedProcess, type TenantSeed
 } from "../../../src/index.ts";

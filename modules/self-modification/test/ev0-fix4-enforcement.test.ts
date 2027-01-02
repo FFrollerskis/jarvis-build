@@ -292,7 +292,8 @@ describe("B: forankring - tester, dokumenter, fixturer, andre kataloger og nære
       "packages/provider-adapters/test/wpmc1a-oidc-http.test.ts", "packages/provider-adapters/test/wpmc1a-oidc-jwks-cache.test.ts", "packages/provider-adapters/test/support/oidc-harness.ts", "packages/provider-adapters/tsconfig.json",
       "packages/other/src/oidc/jws.ts", "modules/core/src/oidc/jws.ts",
       // MC5a: testene og testhjelperne ved siden av, og nære katalognavn (entall, uten `-secrets`)
-      "modules/core/test/mc5a-platform-registry.test.ts", "modules/core/test/mc5a-platform-db-isolation.test.ts", "modules/tool-gateway/test/support/fake-infisical-platform.ts", "ops/nas/platform-secrets.sh",
+      // (skriptet `ops/nas/platform-secrets.sh` ble E3 med hele `ops/nas/` i WP-E3SWEEP.)
+      "modules/core/test/mc5a-platform-registry.test.ts", "modules/core/test/mc5a-platform-db-isolation.test.ts", "modules/tool-gateway/test/support/fake-infisical-platform.ts",
       "modules/core/src/platform-secret/access.ts", "modules/core/src/platform/access.ts", "modules/finance/src/platform-secrets/access.ts"
     ]) asE2(p);
   });
@@ -369,11 +370,11 @@ describe("D: DEFERRED (bevisst E2, fix4): filer som ligner håndheving men ikke 
     // WP-OPS2a (`watchdog-heartbeat`, `watchdog-status`, `heartbeat-sender`) sto her som overvåking, men ble E3 i fix5 (uavhengig review av fix4, F-2: dead man's switch for sikkerhetsalarmen): se `ev0-fix5-enforcement.test.ts` A.
     // (WP-PGA sin programindeks-/portbokføring (`packages/contracts/src/program/` og `scripts/program-index.ts`) sto her, men ble E3 i WP-E3PP: se `ev0-e3pp-enforcement.test.ts`.)
     // WP-S1: operatørverktøy for innrulling (autoriteten `device-authority`/`session-grant-service` er E3; R-B i `device-enrollment-service` og enhetsbeviset i `device-service` ble E3 i fix5)
-    "apps/api/src/enroll-ticket-main.ts", "ops/nas/enroll-device.sh",
-    // WP-MC5a: eier-kjørt plattform-skript (TS-CLI-en `apps/api/src/platform-secrets-*` sto her, men ble E3 i WP-E3PP); rollevakten ligger i `platform-role.ts` og verdilevering i `platform-secrets/access.ts` (E3)
-    "ops/nas/platform-secrets.sh",
+    // (`ops/nas/`, med innrullings- og plattformskriptene, sto her, men ble E3 i WP-E3SWEEP: se `ev0-e3sweep-enforcement.test.ts`.)
+    "apps/api/src/enroll-ticket-main.ts",
     // eldre blandede tjenestefiler med enkeltfunksjoner som ligner håndheving (ikke vurdert av tidligere runder; funnet ved innholdsskann etter kryptoprimitiver)
-    "modules/business/src/product-usage-sources.ts", "modules/finance/src/banking-service.ts",
+    // (`modules/business/src/product-usage-sources.ts` sto her, men ble E3 i WP-E3SWEEP: signaturkontrollen for produktbruksdata.)
+    "modules/finance/src/banking-service.ts",
     // driftsskript (SQL) utenfor migrasjonskatalogen
     "ops/memory/invalidate-subjects.sql"
   ];

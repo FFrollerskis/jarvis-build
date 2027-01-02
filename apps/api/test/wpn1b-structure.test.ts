@@ -326,8 +326,8 @@ describe("G: ÉN lokalitetsregel (fiks-runde 1, FIX-7/A80): ingen ny leverandør
     "apps/api/src/run-rate.ts": 1, "apps/api/src/self-model-readers.ts": 1, "apps/api/src/vision-runtime.ts": 1, "apps/api/src/worker-main.ts": 1, "modules/executive/src/ai-mesh/report.ts": 1, "modules/memory/src/embedding.ts": 3,
     "modules/model-gateway/src/capability-registry.ts": 6, "modules/model-gateway/src/council.ts": 3, "modules/model-gateway/src/mesh-smoke.ts": 3, "modules/model-gateway/src/model-gateway.ts": 1,
     "modules/model-gateway/src/override-parser.ts": 1, "modules/model-gateway/src/pricing.ts": 5, "modules/situations/src/assist.ts": 3, "modules/tasks/src/coding.ts": 1, "modules/vision/src/classifier.ts": 1,
-    // WP-E3PP: kun filnavnet `ollama.ts` i listene over beskyttede stier (mønster og sonde), ingen lokalitetsavgjørelse.
-    "modules/self-modification/src/constitution.ts": 1, "modules/self-modification/src/policy.ts": 1,
+    // WP-E3PP og WP-E3SWEEP: kun filnavnene `ollama.ts` og `scripted-pool.ts` i listene over beskyttede stier (mønster og sonde), ingen lokalitetsavgjørelse.
+    "modules/self-modification/src/constitution.ts": 2, "modules/self-modification/src/policy.ts": 2,
     // WP-EX4: leverandørfamilie-gruppering for uavhengig kontrollør (kjent eier av modellen), ingen lokalitetsavgjørelse.
     "apps/api/src/expert-verification.ts": 1, "modules/expertise/src/injection-review.ts": 1,
     "packages/provider-adapters/src/index.ts": 2, "packages/provider-adapters/src/local-llm.ts": 1, "packages/provider-adapters/src/ollama.ts": 1, "packages/provider-adapters/src/scripted.ts": 3

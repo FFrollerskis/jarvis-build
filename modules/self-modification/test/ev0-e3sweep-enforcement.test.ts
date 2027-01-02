@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   FORBIDDEN_PATH_PATTERNS, PROTECTED_DIRECTORY_NAMES, PROTECTED_DIRECTORY_ROOTS, REQUIRED_PROTECTED_DIRECTORY_PROBES, REQUIRED_PROTECTED_PROBES, ZERO_REVIEW_ALLOWLIST,
@@ -14,6 +14,7 @@ import { PINS, STAGES, sha } from "./ev0-floors.ts";
  *   - Kataloger der HELE treet er håndheving: rot-forankret mønster, katalogsonde og `prefix`-regel. En NY fil i katalogen er E3 uten ny sonde og uten ny konstitusjonsversjon (blokk A).
  *   - Navnefamilier i `apps/api/src/` (`<prefiks>*`): forankret mønster og `prefix`-regel. En NY fil i familien er E3 uten videre (blokk B).
  *   - Enkeltfiler i blandede mapper: eget mønster og `exact`-regel; søsken er vanlig kode (blokk C).
+ *   - Navneregler (`basename`/`suffix`) for frys-skanneren og vaktene i systemmodulen, som kode ikke kan navngi med sti (blokk E).
  * Alt nytt står SIST, etter gulvet fra WP-E3PP (blokk D). Fasiten her er skrevet uavhengig av koden: en regel som fjernes, eller en fil som faller ut, gjør testen rød. Ren logikk (ingen DB).
  */
 const ROOT = new URL("../../../", import.meta.url);
@@ -74,7 +75,9 @@ const DIRS: ReadonlyArray<readonly [dir: string, probes: readonly string[]]> = [
   // Vaktregistrene systemvaktene leser (unntak, flytliste, porter og sveip).
   ["config/system", ["config/system/gates.json"]],
   // Connector-manifestene: klasse, idempotens og drift mot registeret. En ny manifestfil er også E3.
-  ["modules/connector-sdk/src/manifests", ["modules/connector-sdk/src/manifests/index.ts"]]
+  ["modules/connector-sdk/src/manifests", ["modules/connector-sdk/src/manifests/index.ts"]],
+  // Operatørskriptene (utrulling, innrulling, hemmeligheter og tilkoblinger) med testene deres.
+  ["ops/nas", ["ops/nas/release.sh"]]
 ];
 
 /** Navnefamilier, i den rekkefølgen reglene står i manifestet (etter katalogene), med dagens filer. */
@@ -122,17 +125,45 @@ const EXACT: readonly string[] = [
     "secfix29-read-egress-guard", "secfix32-delegation-and-wiring", "secfix32-idempotent-claims", "wpautonomy1-wiring", "wpev4-eval-wiring", "wpex0b-expert-registry-wiring", "wpex1-expert-lookup-wiring",
     "wpjx6a-identity-authority", "wpjx6a-owner-stop-parity", "wpjx7a-knowledge-gap-wiring", "wpsecfix35-freeze-coverage"
   ].map((n) => `apps/api/test/${n}.test.ts`),
-  "apps/api/test/support/class-c-universe.ts", "apps/api/test/support/wpt1-production-definitions.ts"
+  "apps/api/test/support/class-c-universe.ts", "apps/api/test/support/wpt1-production-definitions.ts",
+  // Modellrådgiveren (råd om modell; leverandøren velges av ruteren) og samtykkehåndhevingen.
+  "modules/model-gateway/src/routing-advisor.ts", "modules/consent/src/enforcement-service.ts",
+  // Kontrollsenterets visninger som holder tilbake begrenset finansinnhold.
+  ...api("control-center/ai", "control-center/operations", "control-center/security"),
+  // Nettlesergatewayen (isolert surfing), redigering før logg, supporttransporten og signaturkontrollen for produktbruksdata.
+  "apps/browser-gateway/src/browser-engine.ts", "apps/browser-gateway/src/server.ts", "modules/incidents/src/redact.ts", "modules/support/src/transport.ts", "modules/business/src/product-usage-sources.ts",
+  // Godkjenningssigneringen på eierens enheter (signeren og skjermene som velger hva som signeres).
+  "apps/mobile/Sources/JarvisKit/JarvisClient.swift", "apps/mobile/Sources/JarvisWatch/WatchApp.swift", "apps/mobile/Sources/JarvisiOS/JarvisApp.swift",
+  // Akseptanseporten for NAS-installasjonen.
+  "ops/acceptance/nas-ua0-gate.sh",
+  // Vaktene for nødbrems, step-up, stopp før utsendelse og manifestkontrollen, og hjelperne vaktene leser.
+  ...["secfix4-worker-register-guard", "wpsecfix20-confirmation-approval", "secfix6-route-auth-register", "wps1-stepup-gate-wiring", "wpg2-apple-dav-routes", "wpg4-signals-wiring", "wpe3sweep-manifest-invariants-wiring"]
+    .map((n) => `apps/api/test/${n}.test.ts`),
+  "modules/tasks/test/secfix4-drain-gate.test.ts",
+  ...["stepup-gate-ast", "grant-client", "h0-db", "scripted-pool"].map((n) => `apps/api/test/support/${n}.ts`),
+  "modules/core/test/support/wpmc3-fix1-db.ts", "modules/tool-gateway/test/support/fake-dav-server.ts"
 ];
 
-/** Manifestets nye regler, i rekkefølge: kataloger (`prefix`), familier (`prefix`), enkeltfiler (`exact`). */
+/** Filer manifestet alt dekket (navneregelen `-guard.ts`), som de hardkodede mønstrene nå også dekker (lagene skal være like strenge). Ingen egen manifestregel. */
+const LAYER_ALIGNED: readonly string[] = ["modules/core/test/support/sink-guard.ts", "modules/tool-gateway/test/support/drive-url-guard.ts"];
+
+/** Navneregler for frys-skanneren og vaktene i systemmodulen (koden kan ikke navngi den med sti): sondene er syntetiske; de virkelige filene finnes og prøves i blokk E. */
+const NAME_RULES: ReadonlyArray<{ readonly rule: ConstitutionManifest["protected_paths"][number]; readonly probe: string }> = [
+  { rule: { kind: "basename", value: "frozen.ts" }, probe: "name-rule/frozen.ts" },
+  { rule: { kind: "suffix", value: ".guard.test.ts" }, probe: "name-rule/sample.guard.test.ts" }
+];
+
+/** Manifestets nye regler, i rekkefølge: kataloger (`prefix`), familier (`prefix`), enkeltfiler (`exact`), navneregler. */
 const NEW_RULES: readonly Rule[] = [
   ...DIRS.map(([dir]): Rule => ({ kind: "prefix", value: `${dir}/` })),
   ...FAMILIES.map(({ prefix }): Rule => ({ kind: "prefix", value: prefix })),
-  ...EXACT.map((value): Rule => ({ kind: "exact", value }))
+  ...EXACT.map((value): Rule => ({ kind: "exact", value })),
+  ...NAME_RULES.map(({ rule }) => rule)
 ];
-/** Nye fil-sonder i rekkefølge: katalogenes representative filer, familienes filer, enkeltfilene. */
-const NEW_PROBES: readonly string[] = [...DIRS.flatMap(([, probes]) => probes), ...FAMILIES.flatMap(({ files }) => files), ...EXACT];
+/** Nye fil-sonder i rekkefølge: katalogenes representative filer, familienes filer, enkeltfilene, de lag-like filene og navnereglenes syntetiske sonder. */
+const NEW_PROBES: readonly string[] = [
+  ...DIRS.flatMap(([, probes]) => probes), ...FAMILIES.flatMap(({ files }) => files), ...EXACT, ...LAYER_ALIGNED, ...NAME_RULES.map(({ probe }) => probe)
+];
 const without = (rule: Rule): ConstitutionManifest => {
   const m = manifest();
   m.protected_paths = m.protected_paths.filter((r) => !(r.kind === rule.kind && r.value === rule.value));
@@ -231,7 +262,8 @@ describe("C: navngitte filer i blandede mapper", () => {
   });
 
   it("C2: fjernes regelen for en fil, avvises manifestet med akkurat den filen i feilen", () => {
-    for (const rule of NEW_RULES.slice(DIRS.length + FAMILIES.length)) {
+    const from = DIRS.length + FAMILIES.length;
+    for (const rule of NEW_RULES.slice(from, from + EXACT.length)) {
       expect(() => buildConstitution(without(rule)), rule.value).toThrow(`constitution_weakened:unprotected:${rule.value}`);
     }
   });
@@ -239,8 +271,62 @@ describe("C: navngitte filer i blandede mapper", () => {
   it("C3: nære navn er vanlig kode (E2): sikkerhetskopi, annet navneledd foran, ekstra navneledd og samme filnavn i en annen mappe", () => {
     for (const file of EXACT) {
       const dir = file.includes("/") ? `${parentOf(file)}/` : "";
-      for (const p of [`${file}.bak`, `${dir}x-${nameOf(file)}`, file.replace(/\.(ts|mts|mjs|js)$/, "-extra.$1"), `zz/${file}`]) asE2(p);
+      for (const p of [`${file}.bak`, `${dir}x-${nameOf(file)}`, file.replace(/\.(ts|mts|mjs|js|sh|swift)$/, "-extra.$1"), `zz/${file}`]) asE2(p);
     }
+  });
+});
+
+/** Alle filer under kodekatalogene (uten avhengigheter og byggeutdata), for navnereglene. */
+const codeFiles = (dir: string): string[] =>
+  readdirSync(new URL(`${dir}/`, ROOT), { withFileTypes: true }).flatMap((e) => {
+    if (["node_modules", "dist", "build", "coverage", ".next", ".turbo"].includes(e.name)) return [];
+    return e.isDirectory() ? codeFiles(`${dir}/${e.name}`) : [`${dir}/${e.name}`];
+  });
+
+describe("E: navneregler for skanneren og vaktene, og lik strenghet i begge lag", () => {
+  const all = ["apps", "modules", "packages", "ops"].flatMap(codeFiles);
+  const scanners = all.filter((f) => nameOf(f) === "frozen.ts");
+  const guards = all.filter((f) => f.endsWith(".guard.test.ts"));
+
+  it("E1: frys-skanneren og vaktene (de virkelige filene på disk) er E3 i begge lag via navnereglene, i alle skrivemåter", () => {
+    expect(scanners).toHaveLength(1);
+    expect(readFileSync(new URL(scanners[0]!, ROOT), "utf8")).toContain("scanFrozenSurface");
+    expect(guards.length).toBeGreaterThanOrEqual(30);
+    for (const file of [...scanners, ...guards]) {
+      expect(byPatterns(file), `mønstre alene: ${file}`).toBe(true);
+      expect(byManifest(file), `manifest alene: ${file}`).toBe(true);
+      for (const v of variants(file)) asE3(v);
+    }
+  });
+
+  it("E2: en NY skanner- eller vaktfil med samme navn er E3 i hvilken som helst mappe; nære navn er vanlig kode (E2)", () => {
+    for (const p of ["modules/x/src/frozen.ts", "apps/x/test/guard/new-thing.guard.test.ts", "a/b/c/other.guard.test.ts"]) for (const v of variants(p)) asE3(v);
+    for (const p of [
+      "modules/x/src/frozen-state.ts", "modules/x/src/unfrozen.ts", "modules/x/src/frozen.tsx", "apps/x/test/guard/new-thing.guard.test.mjs", "apps/x/test/guard/new-thing-guard.test.ts", "apps/x/test/guard/new-thing.guards.test.ts"
+    ]) asE2(p);
+  });
+
+  it("E3: fjernes en navneregel, avvises manifestet med den syntetiske sonden i feilen", () => {
+    for (const { rule, probe } of NAME_RULES) {
+      expect(REQUIRED_PROTECTED_PROBES, probe).toContain(probe);
+      expect(() => buildConstitution(without(rule)), rule.value).toThrow(`constitution_weakened:unprotected:${probe}`);
+    }
+  });
+
+  it("E4: de to filene manifestet alt dekket er nå også dekket av de hardkodede mønstrene (ingen lag-avvik)", () => {
+    for (const file of LAYER_ALIGNED) {
+      expect(exists(file), `${file} finnes`).toBe(true);
+      expect(REQUIRED_PROTECTED_PROBES, file).toContain(file);
+      expect(byPatterns(file), `mønstre alene: ${file}`).toBe(true);
+      expect(byManifest(file), `manifest alene: ${file}`).toBe(true);
+    }
+  });
+
+  it("E5: reglene og unntakskontrollen vaktene leser er BEVISST vanlig kode (E2): vaktenes egne negative kontroller (E3) fester oppførselen, og unntaksfilene ligger i `config/system` (E3)", () => {
+    const harness = scanners[0]!.split("/").slice(0, 2).join("/");
+    const support = all.filter((f) => f.startsWith(`${harness}/test/support/`) && /\/(waivers|unwired-rules|event-rules|table-rules|sweep-rules|gates-rules|flow-file-rules|route-waiver-rules|route-coverage|wiring-graph|sql-reads)\.ts$/.test(f));
+    expect(support).toHaveLength(11);
+    for (const file of support) asE2(file);
   });
 });
 
@@ -291,8 +377,10 @@ describe("D: monotont gulv, ingen overbeskyttelse av E1 og ingen døde regler", 
       "modules/executive/src/self-model/capability-claims.ts", "modules/diagnostics/src/projector.ts",
       // Kallsteder for E3-porter og reversibel domenelogikk.
       "modules/business/src/merge.ts", "modules/finance/src/spend-service.ts", "modules/vision/src/service.ts",
-      // Skallomslag som kun starter en kommando.
-      "ops/nas/release.sh", "ops/nas/expert-registry.sh",
+      // Overgangstabellene for drift, produkt og salg (domenelogikk bak klasse C-adaptere, som selv er E3).
+      "modules/operations/src/state-machine.ts", "modules/product/src/state-machine.ts", "modules/business/src/pipeline-service.ts",
+      // Byggehjelperne for connector-manifestene (manifestene selv er E3) og rutefilen med fire klasselitteraler (generell ledning; porten, eierkravet og klassegulvet ligger i E3-filer).
+      "modules/connector-sdk/src/builders.ts", "apps/api/src/server.ts",
       // Konfigurasjon som bare kan stramme inn gulvet i koden.
       "config/learning/finetune-admission.json",
       // Leses bare av tester og styrer ingenting.

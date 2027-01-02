@@ -781,6 +781,27 @@ describe("I: sweepApprovedRequests - merge-koblingen for owner-godkjente kodeend
     expect(outcome.still_pending).not.toContain(requestId);
     expect(githubClient.calls).toEqual([]);
   });
+
+  it("I4: samme filer som ble godkjent, men klassifiseringen er strengere nå -> ci_failed, ALDRI merge (klassen avgjøres på nytt rett før merge)", async () => {
+    const path = "modules/policy/src/gateway.ts"; // klassifiseres forbudt
+    const requestId = await insertRequest({
+      risk: "requires_approval",
+      status: "approved",
+      target_paths: [path],
+      branch: "jarvis/self-mod-code-abc",
+      pr_number: "82",
+      pr_url: "https://github.com/tsworkflow/jarvisbuild/pull/82"
+    });
+    const githubClient = new FakeGithubClient();
+    githubClient.changedFiles = [path];
+    const { service, notified } = buildService({ githubClient });
+    const outcome = await service.sweepApprovedRequests();
+    expect(outcome.failed).toEqual([requestId]);
+    expect(githubClient.calls).toEqual(["head_sha", "ci_status", "changed_files"]);
+    const row = await appPool.query("SELECT status FROM self_modification_requests WHERE request_id=$1", [requestId]);
+    expect(row.rows[0].status).toBe("ci_failed");
+    expect(notified.some((t) => t.includes(requestId))).toBe(true);
+  });
 });
 
 /** D-397 (JARVIS-042): SHA-bundet godkjenning, kill switch/freeze, revisjonsspor. */

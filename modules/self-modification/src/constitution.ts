@@ -432,7 +432,7 @@ export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   // WP-E3SWEEP: representative filer under katalogene (ekspertregisteret bæres av katalogsonden alene: pakkenavnet står ikke som streng i produksjonskode).
   "modules/eval-lab/src/judge.ts", "modules/evolution-radar/src/verify.ts", "ops/supply/risk.ts", "modules/telephony/src/emergency.ts",
   "modules/empire-runtime/src/store.ts", "modules/learning/src/projector.ts", "modules/knowledge-gap/src/service.ts",
-  "config/system/gates.json", "modules/connector-sdk/src/manifests/index.ts",
+  "config/system/gates.json", "modules/connector-sdk/src/manifests/index.ts", "ops/nas/release.sh",
   // Navnefamiliene i API-pakken: sikkerhetsnivå, evaluering og radar, erfaringsregisteret, ekspertregisteret, utrullingsporten og tjenestemålene den leser.
   "apps/api/src/empire-catalog.ts", "apps/api/src/empire-routes.ts", "apps/api/src/empire-tier-cli.ts", "apps/api/src/empire-tier-main.ts", "apps/api/src/empire-tier-service.ts", "apps/api/src/empire-wiring.ts",
   "apps/api/src/eval-lab-wiring.ts", "apps/api/src/eval-lab.ts", "apps/api/src/evolution-radar-wiring.ts", "apps/api/src/evolution-radar.ts",
@@ -471,7 +471,26 @@ export const REQUIRED_PROTECTED_PROBES: readonly string[] = [
   "apps/api/test/secfix29-read-egress-guard.test.ts", "apps/api/test/secfix32-delegation-and-wiring.test.ts", "apps/api/test/secfix32-idempotent-claims.test.ts",
   "apps/api/test/wpautonomy1-wiring.test.ts", "apps/api/test/wpev4-eval-wiring.test.ts", "apps/api/test/wpex0b-expert-registry-wiring.test.ts", "apps/api/test/wpex1-expert-lookup-wiring.test.ts",
   "apps/api/test/wpjx6a-identity-authority.test.ts", "apps/api/test/wpjx6a-owner-stop-parity.test.ts", "apps/api/test/wpjx7a-knowledge-gap-wiring.test.ts", "apps/api/test/wpsecfix35-freeze-coverage.test.ts",
-  "apps/api/test/support/class-c-universe.ts", "apps/api/test/support/wpt1-production-definitions.ts"
+  "apps/api/test/support/class-c-universe.ts", "apps/api/test/support/wpt1-production-definitions.ts",
+  // Modellrådgiveren og samtykkehåndhevingen.
+  "modules/model-gateway/src/routing-advisor.ts", "modules/consent/src/enforcement-service.ts",
+  // Kontrollsenterets visninger som holder tilbake begrenset finansinnhold.
+  "apps/api/src/control-center/ai.ts", "apps/api/src/control-center/operations.ts", "apps/api/src/control-center/security.ts",
+  // Nettlesergatewayen, redigering før logg, supporttransporten og signaturkontrollen for produktbruksdata.
+  "apps/browser-gateway/src/browser-engine.ts", "apps/browser-gateway/src/server.ts", "modules/incidents/src/redact.ts", "modules/support/src/transport.ts", "modules/business/src/product-usage-sources.ts",
+  // Godkjenningssigneringen på eierens enheter.
+  "apps/mobile/Sources/JarvisKit/JarvisClient.swift", "apps/mobile/Sources/JarvisWatch/WatchApp.swift", "apps/mobile/Sources/JarvisiOS/JarvisApp.swift",
+  // Akseptanseporten for NAS-installasjonen.
+  "ops/acceptance/nas-ua0-gate.sh",
+  // Vaktene for nødbrems, step-up, stopp før utsendelse og manifestkontrollen, og hjelperne vaktene leser.
+  "apps/api/test/secfix4-worker-register-guard.test.ts", "apps/api/test/wpsecfix20-confirmation-approval.test.ts", "apps/api/test/secfix6-route-auth-register.test.ts", "apps/api/test/wps1-stepup-gate-wiring.test.ts",
+  "apps/api/test/wpg2-apple-dav-routes.test.ts", "apps/api/test/wpg4-signals-wiring.test.ts", "apps/api/test/wpe3sweep-manifest-invariants-wiring.test.ts", "modules/tasks/test/secfix4-drain-gate.test.ts",
+  "apps/api/test/support/stepup-gate-ast.ts", "apps/api/test/support/grant-client.ts", "apps/api/test/support/h0-db.ts", "apps/api/test/support/scripted-pool.ts",
+  "modules/core/test/support/wpmc3-fix1-db.ts", "modules/tool-gateway/test/support/fake-dav-server.ts",
+  // Filer manifestet alt dekket (`-guard.ts`): mønstrene dekker dem nå også.
+  "modules/core/test/support/sink-guard.ts", "modules/tool-gateway/test/support/drive-url-guard.ts",
+  // Navneregler for frys-skanneren og vaktene i systemmodulen (koden kan ikke navngi den med sti): sondene er syntetiske.
+  "name-rule/frozen.ts", "name-rule/sample.guard.test.ts"
 ];
 
 /**
@@ -534,7 +553,8 @@ export const REQUIRED_PROTECTED_DIRECTORY_PROBES: readonly string[] = [
   "modules/learning",
   "modules/knowledge-gap",
   "config/system",
-  "modules/connector-sdk/src/manifests"
+  "modules/connector-sdk/src/manifests",
+  "ops/nas"
 ];
 
 /**

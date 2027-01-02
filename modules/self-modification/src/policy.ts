@@ -67,10 +67,11 @@ const E3PP_DIRECTORY_ROOTS: readonly string[] = Object.freeze([
  *   - `modules/learning`, `modules/knowledge-gap`: hvilke hendelser det får læres av (utelukkelse, isolasjon, sletting og oppbevaring).
  *   - `config/system`: registrene systemvaktene leser (unntak, flytliste, porter og sveip).
  *   - `modules/connector-sdk/src/manifests`: connector-manifestene (klasse, idempotens og drift mot registeret).
+ *   - `ops/nas`: operatørskriptene for utrulling, innrulling, hemmeligheter og tilkoblinger, med testene deres.
  */
 const E3SWEEP_DIRECTORY_ROOTS: readonly string[] = Object.freeze([
   "modules/expert-registry", "modules/eval-lab", "modules/evolution-radar", "ops/supply", "modules/telephony", "modules/empire-runtime", "modules/learning", "modules/knowledge-gap",
-  "config/system", "modules/connector-sdk/src/manifests"
+  "config/system", "modules/connector-sdk/src/manifests", "ops/nas"
 ]);
 
 /** Alle rot-forankrede beskyttede kataloger: fix1 først, så fix4, E3PP og E3SWEEP sist (hver MÅ ha en sonde i `REQUIRED_PROTECTED_DIRECTORY_PROBES`, i samme rekkefølge). */
@@ -317,6 +318,26 @@ export const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   //   Koblingsvaktene (testfiler) og støttefilene som bestemmer hva de sjekker.
   /^apps\/api\/test\/(secfix29-read-egress-guard|secfix32-delegation-and-wiring|secfix32-idempotent-claims|wpautonomy1-wiring|wpev4-eval-wiring|wpex0b-expert-registry-wiring|wpex1-expert-lookup-wiring|wpjx6a-identity-authority|wpjx6a-owner-stop-parity|wpjx7a-knowledge-gap-wiring|wpsecfix35-freeze-coverage)\.test\.ts$/i,
   /^apps\/api\/test\/support\/(class-c-universe|wpt1-production-definitions)\.ts$/i,
+  //   Modellrådgiveren og samtykkehåndhevingen.
+  /^modules\/(model-gateway\/src\/routing-advisor|consent\/src\/enforcement-service)\.ts$/i,
+  //   Kontrollsenterets visninger som holder tilbake begrenset finansinnhold.
+  /^apps\/api\/src\/control-center\/(ai|operations|security)\.ts$/i,
+  //   Nettlesergatewayen, redigering før logg, supporttransporten og signaturkontrollen for produktbruksdata.
+  /^apps\/browser-gateway\/src\/(browser-engine|server)\.ts$/i,
+  /^modules\/(incidents\/src\/redact|support\/src\/transport|business\/src\/product-usage-sources)\.ts$/i,
+  //   Godkjenningssigneringen på eierens enheter.
+  /^apps\/mobile\/Sources\/(JarvisKit\/JarvisClient|JarvisWatch\/WatchApp|JarvisiOS\/JarvisApp)\.swift$/i,
+  //   Akseptanseporten for NAS-installasjonen.
+  /^ops\/acceptance\/nas-ua0-gate\.sh$/i,
+  //   Vaktene for nødbrems, step-up, stopp før utsendelse og manifestkontrollen, og hjelperne vaktene leser.
+  /^apps\/api\/test\/(secfix4-worker-register-guard|wpsecfix20-confirmation-approval|secfix6-route-auth-register|wps1-stepup-gate-wiring|wpg2-apple-dav-routes|wpg4-signals-wiring|wpe3sweep-manifest-invariants-wiring)\.test\.ts$/i,
+  /^apps\/api\/test\/support\/(stepup-gate-ast|grant-client|h0-db|scripted-pool)\.ts$/i,
+  /^modules\/(tasks\/test\/secfix4-drain-gate\.test|core\/test\/support\/wpmc3-fix1-db|tool-gateway\/test\/support\/fake-dav-server)\.ts$/i,
+  //   Filer manifestet alt dekket (`-guard.ts`), slik at de to lagene er like strenge.
+  /^modules\/(core\/test\/support\/sink-guard|tool-gateway\/test\/support\/drive-url-guard)\.ts$/i,
+  //   Frys-skanneren og vaktene i systemmodulen, etter navn (koden kan ikke navngi modulen med sti).
+  /^(.*\/)?frozen\.ts$/i,
+  /^.*\.guard\.test\.ts$/i,
   // Rot-forankrede kataloger (se `E3SWEEP_DIRECTORY_ROOTS`), SIST.
   ...E3SWEEP_DIRECTORY_ROOTS.map(rootDirectoryPattern)
 ];

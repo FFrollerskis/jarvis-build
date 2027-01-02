@@ -295,7 +295,7 @@ export const REQUIRED_PROTECTED_PROBES = Object.freeze([
   // WP-E3SWEEP: representative filer under katalogene (ekspertregisteret bæres av katalogsonden alene).
   "modules/eval-lab/src/judge.ts", "modules/evolution-radar/src/verify.ts", "ops/supply/risk.ts", "modules/telephony/src/emergency.ts",
   "modules/empire-runtime/src/store.ts", "modules/learning/src/projector.ts", "modules/knowledge-gap/src/service.ts",
-  "config/system/gates.json", "modules/connector-sdk/src/manifests/index.ts",
+  "config/system/gates.json", "modules/connector-sdk/src/manifests/index.ts", "ops/nas/release.sh",
   // WP-E3SWEEP: navnefamiliene i API-pakken (se constitution.ts)
   "apps/api/src/empire-catalog.ts", "apps/api/src/empire-routes.ts", "apps/api/src/empire-tier-cli.ts", "apps/api/src/empire-tier-main.ts", "apps/api/src/empire-tier-service.ts", "apps/api/src/empire-wiring.ts",
   "apps/api/src/eval-lab-wiring.ts", "apps/api/src/eval-lab.ts", "apps/api/src/evolution-radar-wiring.ts", "apps/api/src/evolution-radar.ts",
@@ -326,7 +326,19 @@ export const REQUIRED_PROTECTED_PROBES = Object.freeze([
   "apps/api/test/secfix29-read-egress-guard.test.ts", "apps/api/test/secfix32-delegation-and-wiring.test.ts", "apps/api/test/secfix32-idempotent-claims.test.ts",
   "apps/api/test/wpautonomy1-wiring.test.ts", "apps/api/test/wpev4-eval-wiring.test.ts", "apps/api/test/wpex0b-expert-registry-wiring.test.ts", "apps/api/test/wpex1-expert-lookup-wiring.test.ts",
   "apps/api/test/wpjx6a-identity-authority.test.ts", "apps/api/test/wpjx6a-owner-stop-parity.test.ts", "apps/api/test/wpjx7a-knowledge-gap-wiring.test.ts", "apps/api/test/wpsecfix35-freeze-coverage.test.ts",
-  "apps/api/test/support/class-c-universe.ts", "apps/api/test/support/wpt1-production-definitions.ts"
+  "apps/api/test/support/class-c-universe.ts", "apps/api/test/support/wpt1-production-definitions.ts",
+  // WP-E3SWEEP: modellrådgiveren, samtykke, tilbakeholdt finans, nettlesergateway, redigering, signaturkontroll, godkjenningssignering, akseptanseport, vakter og hjelpere, lag-likhet og navneregler (se constitution.ts)
+  "modules/model-gateway/src/routing-advisor.ts", "modules/consent/src/enforcement-service.ts",
+  "apps/api/src/control-center/ai.ts", "apps/api/src/control-center/operations.ts", "apps/api/src/control-center/security.ts",
+  "apps/browser-gateway/src/browser-engine.ts", "apps/browser-gateway/src/server.ts", "modules/incidents/src/redact.ts", "modules/support/src/transport.ts", "modules/business/src/product-usage-sources.ts",
+  "apps/mobile/Sources/JarvisKit/JarvisClient.swift", "apps/mobile/Sources/JarvisWatch/WatchApp.swift", "apps/mobile/Sources/JarvisiOS/JarvisApp.swift",
+  "ops/acceptance/nas-ua0-gate.sh",
+  "apps/api/test/secfix4-worker-register-guard.test.ts", "apps/api/test/wpsecfix20-confirmation-approval.test.ts", "apps/api/test/secfix6-route-auth-register.test.ts", "apps/api/test/wps1-stepup-gate-wiring.test.ts",
+  "apps/api/test/wpg2-apple-dav-routes.test.ts", "apps/api/test/wpg4-signals-wiring.test.ts", "apps/api/test/wpe3sweep-manifest-invariants-wiring.test.ts", "modules/tasks/test/secfix4-drain-gate.test.ts",
+  "apps/api/test/support/stepup-gate-ast.ts", "apps/api/test/support/grant-client.ts", "apps/api/test/support/h0-db.ts", "apps/api/test/support/scripted-pool.ts",
+  "modules/core/test/support/wpmc3-fix1-db.ts", "modules/tool-gateway/test/support/fake-dav-server.ts",
+  "modules/core/test/support/sink-guard.ts", "modules/tool-gateway/test/support/drive-url-guard.ts",
+  "name-rule/frozen.ts", "name-rule/sample.guard.test.ts"
 ]);
 
 /** MÅ være identisk med `REQUIRED_PROTECTED_DIRECTORY_PROBES` i constitution.ts (testet): katalogene SELV. */
@@ -345,7 +357,7 @@ export const REQUIRED_PROTECTED_DIRECTORY_PROBES = Object.freeze([
   "modules/core/src/ai-egress",
   // WP-E3SWEEP: flere kataloger der hele treet er håndheving
   "modules/expert-registry", "modules/eval-lab", "modules/evolution-radar", "ops/supply", "modules/telephony", "modules/empire-runtime", "modules/learning", "modules/knowledge-gap",
-  "config/system", "modules/connector-sdk/src/manifests"
+  "config/system", "modules/connector-sdk/src/manifests", "ops/nas"
 ]);
 
 /** MÅ være identisk med `ZERO_REVIEW_ALLOWLIST` i policy.ts: den ENESTE veien til E1. Manifestets `e1_allowlist` må være en delmengde, og ingen av dem kan være beskyttet. */

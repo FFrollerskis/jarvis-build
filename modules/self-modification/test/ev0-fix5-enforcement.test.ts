@@ -162,7 +162,8 @@ describe("A: de fem håndhevingskildene er E3 i begge lag (F-1, F-2)", () => {
 describe("B: forankring - tester, dokumenter, fixturer, andre kataloger og nære bom er IKKE E3 (E2) i noen av lagene", () => {
   /** De ekte testfilene for de fem kildene finnes i repoet og er E2 (testene styres av eier-review, ikke av gulvet). */
   const REAL_TESTS = [
-    "modules/core/test/wps1-device-service-validation.test.ts", "modules/core/test/wps1-fix1-enrollment.test.ts", "modules/context/test/wpg2c-device-lock-order.test.ts", "apps/api/test/wps1-stepup-gate-wiring.test.ts",
+    "modules/core/test/wps1-device-service-validation.test.ts", "modules/core/test/wps1-fix1-enrollment.test.ts", "modules/context/test/wpg2c-device-lock-order.test.ts",
+    // (`apps/api/test/wps1-stepup-gate-wiring.test.ts` sto her, men ble E3 i WP-E3SWEEP: den vokter step-up-koblingen.)
     "apps/api/test/wpc2-heartbeat-sender.test.ts", "apps/api/test/wpops2a-fix1-heartbeat-clock.test.ts", "apps/api/test/wpops2a-fix1-heartbeat-url.test.ts", "apps/api/test/wpops2a-fix1-heartbeat-wiring.test.ts",
     "apps/api/test/wpops2a-heartbeat-generalization.test.ts", "apps/api/test/wpops2a-watchdog-heartbeat.test.ts", "apps/api/test/wpops2a-watchdog-reader-db.test.ts", "apps/api/test/wpops2a-watchdog-reader.test.ts"
   ];
@@ -218,7 +219,8 @@ describe("B: forankring - tester, dokumenter, fixturer, andre kataloger og nære
 
   it("B5: søskenfiler som BEVISST er E2: sesjonstjenesten (kun kontinuitet), innrullings-CLI-et, kallepunktene (INFO-2) og vakthund-broen som skriver tikk-raden", () => {
     for (const p of [
-      "modules/core/src/services/session-service.ts", "apps/api/src/enroll-ticket-main.ts", "ops/nas/enroll-device.sh",
+      "modules/core/src/services/session-service.ts", "apps/api/src/enroll-ticket-main.ts",
+      // (`ops/nas/enroll-device.sh` sto her, men hele `ops/nas/` ble E3 i WP-E3SWEEP.)
       "apps/api/src/main.ts", "apps/api/src/server.ts", "apps/api/src/worker-main.ts", "modules/incidents/src/producers/watchdog.ts"
     ]) {
       expect(exists(p), `${p} finnes`).toBe(true);

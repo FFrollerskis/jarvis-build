@@ -191,7 +191,9 @@ describe("C: invarianter mellom hardkodede mønstre, sonder og signert manifest"
       // WP-EV0 fix1 (A-F2): filer som kan komme til (finnes ikke i repoet i dag) - sonden er der for at mønsteret ikke kan innsnevres, og manifestet må dekke dem før de dukker opp
       ".mcp.json", ".npmrc", ".pnpmfile.cjs", ".gitattributes", ".gitmodules", ".git/config", ".claude/settings.json", ".husky/pre-commit", "apps/api/.env",
       // WP-EV0 fix2 (A-N4): gate-konfig som kan komme til (en rot-`.gitleaks.toml` eller `vitest.workspace.*` finnes ikke i repoet i dag)
-      ".gitleaks.toml", "gitleaks.toml", "vitest.workspace.ts", "vitest.workspace.json"
+      ".gitleaks.toml", "gitleaks.toml", "vitest.workspace.ts", "vitest.workspace.json",
+      // syntetiske sonder for navnereglene: filene ligger i systemmodulen, som koden ikke kan navngi med sti (se ev0-e3sweep-enforcement blokk E)
+      "name-rule/frozen.ts", "name-rule/sample.guard.test.ts"
     ]);
     const missing = REQUIRED_PROTECTED_PROBES.filter((p) => !existsSync(new URL(p, ROOT)) && !ABSENT_OK.has(p));
     expect(missing).toEqual([]);

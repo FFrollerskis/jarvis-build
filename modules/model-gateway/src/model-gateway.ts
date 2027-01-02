@@ -747,8 +747,9 @@ export class ModelGateway {
           budget_level: budgetLevel, ...(maxTier !== undefined ? { tier_cap: maxTier } : {})
         }
       });
-      if (this.advisorMode === "active" && selection && wouldChange) {
-        return { ...plan, candidates: [{ provider: selection.provider, model: selection.model }, ...plan.candidates.slice(1)] };
+      // Leverandøren er ruterens valg (følsomhets-, betalings- og helseportene gjelder den) og endres aldri av rådet: kun modellen hos SAMME leverandør byttes.
+      if (this.advisorMode === "active" && selection && selection.provider === primary.provider && wouldChange) {
+        return { ...plan, candidates: [{ provider: primary.provider, model: selection.model }, ...plan.candidates.slice(1)] };
       }
     } catch (err) {
       console.warn(JSON.stringify({ msg: "model_advice_failed", error: (err as Error).message.slice(0, 120) }));
