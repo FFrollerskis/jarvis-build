@@ -12,8 +12,55 @@ export function retryBackoffSeconds(attempts: number, backoffSeconds: number): n
   return Math.min(MAX_RETRY_BACKOFF_SECONDS, Math.round(backoffSeconds * 2 ** Math.max(0, attempts - 1)));
 }
 
+/** WP-DX1b: statusene en jobb aldri går ut av. Kroken kalles kun når en overgang til en av dem faktisk traff en rad (et nytt forsøk er ikke terminalt). */
+export type TerminalStatus = "completed" | "failed" | "cancelled";
+
+export interface TerminalTransition {
+  readonly tenantId: string;
+  readonly taskId: string;
+  readonly status: TerminalStatus;
+}
+
+export interface TaskQueueHooks {
+  /**
+   * Kalles i SAMME transaksjon som overgangen (tenant-konteksten er satt), rett etter UPDATE-en. En feil eller et tidsavbrudd her stopper eller feiler ALDRI overgangen: kroken rulles tilbake til sitt
+   * eget savepoint og en lukket kode logges. Kroken starter eller avslutter aldri transaksjoner selv.
+   */
+  onTerminal(client: pg.PoolClient, transition: TerminalTransition): Promise<void>;
+}
+
+/** WP-DX1b: kroken får aldri holde jobbens rad lås lenge. Settes inne i savepointet og varer ut transaksjonen (kun COMMIT følger). */
+const HOOK_STATEMENT_TIMEOUT = "5s";
+const HOOK_LOCK_TIMEOUT = "2s";
+const HOOK_SAVEPOINT = "dx1b_terminal_hook";
+
+/** Kun SQLSTATE (fem tegn) logges: feilteksten til en krok eller driver kan bære innhold. */
+const sqlState = (error: unknown): string | null => {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? code : null;
+};
+
 export class PgTaskQueue implements WorkflowAdapter {
-  constructor(private readonly pool: pg.Pool) {}
+  constructor(
+    private readonly pool: pg.Pool,
+    private readonly hooks?: TaskQueueHooks
+  ) {}
+
+  private async runTerminalHook(client: pg.PoolClient, tenantId: string, taskId: string, status: TerminalStatus): Promise<void> {
+    const hooks = this.hooks;
+    if (hooks === undefined) return;
+    await client.query(`SAVEPOINT ${HOOK_SAVEPOINT}`);
+    try {
+      await client.query(`SET LOCAL statement_timeout = '${HOOK_STATEMENT_TIMEOUT}'`);
+      await client.query(`SET LOCAL lock_timeout = '${HOOK_LOCK_TIMEOUT}'`);
+      await hooks.onTerminal(client, { tenantId, taskId, status });
+    } catch (error) {
+      // En brutt transaksjon skal aldri skjules: kan ikke savepointet rulles tilbake, forplantes feilen.
+      await client.query(`ROLLBACK TO SAVEPOINT ${HOOK_SAVEPOINT}`);
+      console.error(JSON.stringify({ msg: "task_terminal_hook_failed", task_id: taskId, status, code: sqlState(error) }));
+    }
+    await client.query(`RELEASE SAVEPOINT ${HOOK_SAVEPOINT}`);
+  }
 
   async enqueue(tenantId: string, contract: JobContract): Promise<void> {
     const job = JobContractSchema.parse(contract);
@@ -45,14 +92,16 @@ export class PgTaskQueue implements WorkflowAdapter {
   }
 
   async complete(tenantId: string, taskId: string, workerId: string, result: Record<string, unknown>): Promise<boolean> {
-    const updated = await withTenantTransaction(this.pool, tenantId, (client) =>
-      client.query(
+    return withTenantTransaction(this.pool, tenantId, async (client) => {
+      const updated = await client.query(
         `UPDATE tasks SET status = 'completed', finished_at = now(), result = $3, lease_expires_at = NULL
          WHERE task_id = $1 AND worker_id = $2 AND status = 'running'`,
         [taskId, workerId, JSON.stringify(result)]
-      )
-    );
-    return (updated.rowCount ?? 0) > 0;
+      );
+      const hit = (updated.rowCount ?? 0) > 0;
+      if (hit) await this.runTerminalHook(client, tenantId, taskId, "completed");
+      return hit;
+    });
   }
 
   async fail(tenantId: string, taskId: string, workerId: string, error: string): Promise<"created" | "failed" | "stale"> {
@@ -77,6 +126,7 @@ export class PgTaskQueue implements WorkflowAdapter {
          WHERE task_id = $1`,
         [taskId, retry ? "created" : "failed", scanForSecrets(error).text, backoff] // skriveren redigerer selv: en annen WorkflowAdapter-kaller kan sende rå feiltekst (fiks-runde 1, review B L2)
       );
+      if (!retry) await this.runTerminalHook(client, tenantId, taskId, "failed");
       return retry ? "created" : "failed";
     });
   }
@@ -93,14 +143,16 @@ export class PgTaskQueue implements WorkflowAdapter {
   }
 
   async markCancelled(tenantId: string, taskId: string, workerId: string): Promise<boolean> {
-    const result = await withTenantTransaction(this.pool, tenantId, (client) =>
-      client.query(
+    return withTenantTransaction(this.pool, tenantId, async (client) => {
+      const result = await client.query(
         `UPDATE tasks SET status = 'cancelled', finished_at = now(), lease_expires_at = NULL
          WHERE task_id = $1 AND worker_id = $2 AND status = 'running'`,
         [taskId, workerId]
-      )
-    );
-    return (result.rowCount ?? 0) > 0;
+      );
+      const hit = (result.rowCount ?? 0) > 0;
+      if (hit) await this.runTerminalHook(client, tenantId, taskId, "cancelled");
+      return hit;
+    });
   }
 
   async get(tenantId: string, taskId: string, ownerPersonId?: string): Promise<TaskView | null> {
@@ -130,6 +182,7 @@ export class PgTaskQueue implements WorkflowAdapter {
         [taskId, ownerPersonId ?? null]
       );
       if ((direct.rowCount ?? 0) > 0) {
+        await this.runTerminalHook(client, tenantId, taskId, "cancelled");
         return "cancelled";
       }
       const flagged = await client.query(
