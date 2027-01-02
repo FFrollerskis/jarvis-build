@@ -1,5 +1,5 @@
-import { createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
-import { fingerprintPem, withTenantTransaction } from "@jarvis/core";
+import { generateKeyPairSync, sign, verify } from "node:crypto";
+import { assertEd25519PublicKeyPem, fingerprintPem, withTenantTransaction } from "@jarvis/core";
 import type { EntityState, EntityStateSource, EpochReading, EpochScope, EpochSource, GrantVerifier, ReplayEntry, ReplayGuard, ReplayVerdict } from "@jarvis/empire";
 import { readComposition } from "./composition.ts";
 import { EmpireDenied, type EmpireDenialReason, type EmpireServiceDeps } from "./grant-context.ts";
@@ -41,13 +41,17 @@ export function createIssuerKey(): IssuerKey {
   });
 }
 
-/** Besittelsesbeviset verifiseres mot enhetens nøkkel SLIK DEN STÅR NÅ, og nøkkelen må ha samme avtrykk som grantet bærer. */
+/** Besittelsesbeviset verifiseres mot enhetens nøkkel SLIK DEN STÅR NÅ: den må ha samme avtrykk som grantet bærer og være en Ed25519-nøkkel (som innrulleringen krever); alt annet er et nei. */
 export function createGrantVerifier(issuer: IssuerKey, presenter: Presenter): GrantVerifier {
   return {
     verifyGrantSignature: ({ signing_bytes, signature }) => issuer.verify(signing_bytes, signature),
     verifyPossession: ({ device_key_id, signing_bytes, signature }) => {
       if (fingerprintPem(presenter.public_key_pem) !== device_key_id) return false;
-      return verify(null, signing_bytes, createPublicKey(presenter.public_key_pem), Buffer.from(signature, "base64"));
+      try {
+        return verify(null, signing_bytes, assertEd25519PublicKeyPem(presenter.public_key_pem), Buffer.from(signature, "base64"));
+      } catch {
+        return false;
+      }
     }
   };
 }

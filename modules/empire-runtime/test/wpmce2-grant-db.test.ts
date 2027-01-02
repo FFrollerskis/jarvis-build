@@ -1,7 +1,7 @@
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { DEFAULT_ORG_LOCK_POLICY, EXTERNAL_TENANT_POLICY_TEMPLATE, IdentityContextSchema, authorityPolicyDigest, orgLockPolicyDigest } from "@jarvis/contracts";
-import { CompanyLockAdminService, PgApprovalStore, SecretRefRegistry, SessionGrantService } from "@jarvis/core";
+import { CompanyLockAdminService, PgApprovalStore, SecretRefRegistry, SessionGrantService, fingerprintPem } from "@jarvis/core";
 import { empireGrantSigningBytes } from "@jarvis/empire";
 import { createEmpireService, applyOwnerTierChange, readTierView, reconcileTier, type EmpireGrant, type NavigateOutcome } from "../src/index.ts";
 import { TEST_CATALOG, addMember, registerConnection, seedBusiness, setLifecycle, startTierDb, type TierDb } from "./support/db.ts";
@@ -553,6 +553,19 @@ describe("MCE2 adversarielt", () => {
     expect(stolen.ok === false && stolen.security_event?.kind).toBe("grant_theft_suspected");
     expect((await grantRow(db, grant.jti))?.consumed_at).toBeNull();
     expect((await w.navigate(grant)).ok).toBe(true);
+  });
+
+  it("en enhet hvis lagrede nøkkel ikke er Ed25519 kan ikke navigere, selv med gyldig signatur med den nøkkelen", async () => {
+    const w = await world("annen-noekkel");
+    const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 512 });
+    const publicKeyPem = publicKey.export({ type: "spki", format: "pem" }).toString();
+    const keys = { publicKeyPem, privateKey, fingerprint: fingerprintPem(publicKeyPem) };
+    const session = await seedSession(db.adminPool, { home: w.home, person: w.owner, device: `${w.device}-rsa`, keys });
+    const caller = w.callerFor(session);
+    const grant = await w.issue(w.entities, caller);
+    const outcome = await denied(w, grant, "pop_invalid", { caller, keys });
+    expect(outcome.ok === false && outcome.security_event?.kind).toBe("grant_theft_suspected");
+    expect((await grantRow(db, grant.jti))?.consumed_at).toBeNull();
   });
 
   it("utløpt og fremtidig nektes med forskjøvet klokke; en gammel tjenesteinstans sine grants avvises", async () => {

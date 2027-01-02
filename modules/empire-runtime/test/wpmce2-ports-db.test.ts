@@ -1,6 +1,7 @@
 import { generateKeyPairSync, sign } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DEFAULT_ORG_LOCK_POLICY, EXTERNAL_TENANT_POLICY_TEMPLATE, authorityPolicyDigest, orgLockPolicyDigest } from "@jarvis/contracts";
+import { fingerprintPem } from "@jarvis/core";
 import { createEpochSource, createGrantEntitySource, createGrantVerifier, createIssuerKey, createReplayGuard, type DenialCause } from "../src/grant-ports.ts";
 import { requirePresenter, type Presenter } from "../src/grant-presenter.ts";
 import type { EmpireServiceDeps } from "../src/grant-context.ts";
@@ -255,6 +256,21 @@ describe("MCE2 verifikatoren", () => {
     expect(await verifier.verifyPossession({ device_key_id: w.session.keys.fingerprint, signing_bytes: bytes, signature: sign(null, bytes, other.privateKey).toString("base64") })).toBe(false);
     expect(await verifier.verifyGrantSignature({ signing_bytes: bytes, signature: issuer.sign(bytes) })).toBe(true);
     expect(await verifier.verifyGrantSignature({ signing_bytes: bytes, signature })).toBe(false);
+  });
+
+  it("besittelsesbeviset krever en Ed25519-nøkkel: en annen nøkkeltype eller uleselig PEM gir nei, selv med riktig avtrykk og signatur", async () => {
+    const w = await world("algoritme");
+    const presenter = await presenterOf(w);
+    const issuer = createIssuerKey();
+    const bytes = new TextEncoder().encode("bevis");
+    // RSA-512 gir en signatur på 64 byte, altså samme lengde som Ed25519; innrulleringen tillater den ikke, men verifikatoren skal ikke stole på det.
+    const rsa = generateKeyPairSync("rsa", { modulusLength: 512 });
+    const pem = rsa.publicKey.export({ type: "spki", format: "pem" }).toString();
+    const signature = sign(null, bytes, rsa.privateKey).toString("base64");
+    const attempt = async (publicKeyPem: string): Promise<boolean> =>
+      createGrantVerifier(issuer, { ...presenter, public_key_pem: publicKeyPem }).verifyPossession({ device_key_id: fingerprintPem(publicKeyPem), signing_bytes: bytes, signature });
+    expect(await attempt(pem)).toBe(false);
+    expect(await attempt("ikke en nøkkel")).toBe(false);
   });
 
   it("presentatøren: utløpt sesjonsgrant, hjemmedlemskapets vindu og en enhet som ikke er personens", async () => {
