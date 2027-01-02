@@ -186,10 +186,19 @@ describe.skipIf(process.platform === "win32")("release-exec: hva rollback angrer
     const online = await world.run(["rollback", "--apply", "--confirm", "feil-tenant"]);
     expect(online.code, online.all).toBe(3);
     expect(online.stderr).toContain("confirm_mismatch");
-    world.setDocker((state) => { state.register.unavailable = true; });
-    const offline = await world.run(["rollback", "--apply", "--confirm", "feil-tenant"]);
-    expect(offline.code, offline.all).toBe(3);
-    expect(offline.stderr).toContain("confirm_mismatch");
+    // Registeret er autoriteten når det kan leses: at tenanten i utførerens egne filer stemmer, er ikke nok.
+    world.setDocker((state) => { state.register.tenant = "annen-tenant"; });
+    const stale = await world.run(["rollback", "--apply", "--confirm", TENANT]);
+    expect(stale.code, stale.all).toBe(3);
+    expect(stale.stderr).toContain("confirm_mismatch");
+    world.setDocker((state) => { state.register.tenant = TENANT; });
+    // Registeret nede: med og uten at CLI-en rekker å se på `--confirm`.
+    for (const down of [{ unavailable: true }, { crashed: true }]) {
+      world.setDocker((state) => { Object.assign(state.register, { unavailable: false, crashed: false }, down); });
+      const offline = await world.run(["rollback", "--apply", "--confirm", "feil-tenant"]);
+      expect(offline.code, offline.all).toBe(3);
+      expect(offline.stderr).toContain("confirm_mismatch");
+    }
     expect(world.containerIds()).toEqual(before);
     expect(world.running()).toEqual(b.images);
   });

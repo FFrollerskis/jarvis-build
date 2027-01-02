@@ -184,6 +184,8 @@ function fakeRegister(state, args) {
     if (!found) refuse("release_unknown");
     return found;
   };
+  // `crashed`: CLI-en kommer aldri i gang (containeren starter ikke), så heller ikke `--confirm` blir sett på.
+  if (register.crashed === true) fail("fake container start failure", 1);
   // Som den ekte CLI-en: feil `--confirm` avvises før noe leses (uansett kommando).
   if (flag("confirm") !== undefined && flag("confirm") !== register.tenant) fail("--confirm må være nøyaktig den konfigurerte tenant-id-en", 2);
   if (register.unavailable === true) fail("feil: Error (meldingen gjengis ikke)", 3);
