@@ -96,7 +96,8 @@ export function offsiteStatus(envFile, env) {
   try {
     for (const line of readFileSync(envFile, "utf8").split("\n")) {
       const match = /^\s*(?:export\s+)?(JARVIS_BACKUP_OFFSITE_[A-Z_]+)\s*=\s*(.*?)\s*$/.exec(line);
-      if (match) vars[match[1]] = match[2].replace(/^(["'])(.*)\1$/, "$2");
+      // Som compose: siterte verdier tas som de står, i usiterte er « #...» en kommentar.
+      if (match) vars[match[1]] = /^(["']).*\1$/.test(match[2]) ? match[2].slice(1, -1) : match[2].replace(/(^|\s+)#.*$/, "");
     }
   } catch {
     // ingen env-fil: kun prosessmiljøet
