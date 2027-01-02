@@ -16,11 +16,12 @@ export const TENANT = "tenant-test";
 export const MIGRATIONS = "modules/core/src/db/migrations";
 
 const build = (dockerfile) => ({ context: "../..", dockerfile });
-export const composeDoc = (extra = {}) => ({
+const forwarded = (names) => Object.fromEntries(names.map((name) => [name, `\${${name}:-}`]));
+export const composeDoc = (extra = {}, migrateEnv = []) => ({
   name: "jarvis",
   services: {
     postgres: { image: "pgvector/pgvector:pg16", restart: "unless-stopped", healthcheck: { test: "pg_isready" } },
-    migrate: { build: build("infra/local/api.Dockerfile"), restart: "no", environment: { JARVIS_ENV: "${JARVIS_ENV:-dev}", JARVIS_EV_RELEASE_PLANE: "${JARVIS_EV_RELEASE_PLANE:-}", DB_PASSWORD: "${CANARY_SECRET:?}" } },
+    migrate: { build: build("infra/local/api.Dockerfile"), restart: "no", environment: { JARVIS_ENV: "${JARVIS_ENV:-dev}", JARVIS_EV_RELEASE_PLANE: "${JARVIS_EV_RELEASE_PLANE:-}", DB_PASSWORD: "${CANARY_SECRET:?}", ...forwarded(migrateEnv) } },
     api: { build: build("infra/local/api.Dockerfile"), restart: "unless-stopped", healthcheck: { test: "wget" }, environment: { JARVIS_BUILD_SHA: "${JARVIS_BUILD_SHA:-}", ANTHROPIC_API_KEY: "${CANARY_SECRET:?}" } },
     worker: { build: build("infra/local/api.Dockerfile"), restart: "unless-stopped", environment: { JARVIS_BUILD_SHA: "${JARVIS_BUILD_SHA:-}" } },
     ...extra
@@ -33,7 +34,7 @@ const write = (root, rel, text) => {
   writeFileSync(join(root, rel), text);
 };
 
-export function createWorld({ releaseEnv = { JARVIS_EV_RELEASE_PLANE: "on" }, registerEntry } = {}) {
+export function createWorld({ releaseEnv = { JARVIS_EV_RELEASE_PLANE: "on" }, migrateEnv = [], registerEntry } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "jarvis-ev8b-"));
   const repo = join(dir, "repo");
   const stateDir = join(dir, "state");
@@ -157,7 +158,7 @@ export function createWorld({ releaseEnv = { JARVIS_EV_RELEASE_PLANE: "on" }, re
   }));
 
   write(repo, ".gitignore", ".env\n");
-  write(repo, "infra/local/docker-compose.yml", `${JSON.stringify(composeDoc(), null, 2)}\n`);
+  write(repo, "infra/local/docker-compose.yml", `${JSON.stringify(composeDoc({}, migrateEnv), null, 2)}\n`);
   write(repo, "infra/local/api.Dockerfile", "FROM scratch\n");
   write(repo, "infra/local/bootstrap-databases.sql", "SELECT 1;\n");
   write(repo, "apps/api/behaviour.json", "{}\n");

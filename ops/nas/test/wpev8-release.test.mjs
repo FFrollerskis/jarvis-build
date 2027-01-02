@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 
 /**
  * WP-EV8 del a: `ops/nas/release.sh`. Samme teknikk som de andre NAS-skriptene: en falsk `docker` på PATH logger argumentene (ingen ekte docker-kjøring). Skriptet kjører CLI-en i `migrate`-tjenesten (kun den har
- * begge rollene), godtar bare de fire kommandoene, legger til `-T` KUN for `--manifest-stdin`, og sender hvert argument videre som ÉN streng (aldri tolket av skallet). Verdiene valideres av CLI-en selv.
+ * begge rollene), godtar bare de seks kommandoene, legger til `-T` KUN for `--manifest-stdin`, og sender hvert argument videre som ÉN streng (aldri tolket av skallet). Verdiene valideres av CLI-en selv.
  */
 const ROOT = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 const SCRIPT = join(ROOT, "ops/nas/release.sh");
@@ -35,8 +35,8 @@ describe("ops/nas/release.sh", () => {
     expect(statSync(SCRIPT).mode & 0o111).not.toBe(0);
   });
 
-  it("alle fire kommandoer kjører CLI-en i migrate-tjenesten med argumentene uendret, uten -T", () => {
-    for (const cli of [["status"], ["plan", "--sha", "a".repeat(40), "--class", "E0", "--kind", "config"], ["advance", "--release", "x", "--to", "canary"], ["record", "rollback", "--release", "x", "--reason", "owner_decision"], ["record", "abandon", "--release", "x"]]) {
+  it("alle kommandoene kjører CLI-en i migrate-tjenesten med argumentene uendret, uten -T", () => {
+    for (const cli of [["status"], ["lkg"], ["lkg", "--release", "x"], ["preflight", "--release", "x", "--stage", "canary"], ["plan", "--sha", "a".repeat(40), "--class", "E0", "--kind", "config"], ["advance", "--release", "x", "--to", "canary"], ["record", "rollback", "--release", "x", "--reason", "owner_decision"], ["record", "abandon", "--release", "x"]]) {
       const r = run(cli);
       expect(r.status, `${cli[0]}: ${r.out}`).toBe(0);
       expect(r.dockerArgs, cli[0]).toEqual(base(r, cli));
