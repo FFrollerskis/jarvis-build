@@ -554,9 +554,19 @@ describe("MCE2 adversarielt", () => {
       await w.killSwitch.deactivateDurable(w.owner);
     }
     await denied(w, first, "grant_revoked");
+    const epochNow = async (): Promise<number> => {
+      const listed = await w.service.list(w.caller);
+      if (!listed.ok) throw new Error(listed.reason);
+      return listed.composition_epoch;
+    };
+    const before = await epochNow();
     expect(await w.service.revokeGrants(w.caller, { jti: foreign.jti })).toEqual({ ok: true, revoked: 0 });
+    // Ett utpekt bevis rører ikke epoken; «alle» øker den, så heller ingen samtidig utstedelse overlever.
+    expect(await epochNow()).toBe(before);
     expect(await w.service.revokeGrants(w.caller)).toEqual({ ok: true, revoked: 1 });
-    await denied(w, second, "grant_revoked");
+    expect(await epochNow()).toBe(before + 1);
+    await denied(w, second, "stale_empire_epoch");
+    expect((await grantRow(db, second.jti))?.revoked_at).not.toBeNull();
     expect((await grantRow(db, foreign.jti))?.revoked_at).toBeNull();
     expect(reasonOf(await w.service.revokeGrants(w.caller, { jti: "x" }))).toBe("invalid_request");
     expect((await auditRows(db, w.home, "empire.grants_revoked")).map((r) => r.payload["count"])).toEqual([1, 0, 1]);
@@ -611,6 +621,58 @@ describe("MCE2 kontroller som holder alene", () => {
     } finally {
       await w.killSwitch.deactivateDurable(w.owner);
     }
+  });
+
+  /** En tjeneste der `action` kjører én gang rett før den `nth`-te spørringen som inneholder `needle` etter `arm()`: for å prøve vinduet mellom to steg. */
+  const hookedService = (w: World, needle: string, nth: number, action: () => Promise<unknown>) => {
+    let armed = false;
+    let seen = 0;
+    const hook = hookedPool(db.appPool, (sql) => armed && sql.includes(needle) && ++seen === nth, async () => {
+      await action();
+    });
+    const service = createEmpireService({ pool: hook.pool, catalog: TEST_CATALOG, authority: w.authority, home_tenant_id: w.home, now: w.now });
+    return { hook, service, arm: (): void => void (armed = true) };
+  };
+  const COMPOSITION_READ = "composition_epoch::bigint AS composition_epoch FROM empires";
+
+  it("«tilbakekall alle» etter forbruket, før rotasjonen leser epokene: ingen oversikt og ikke noe nytt grant", async () => {
+    const w = await world("rev-rotasjon");
+    // Lesinger av sammensetningen i en navigasjon: epokekilden (1), entitetskilden (2), så rotasjonen (3 og utover).
+    const { hook, service, arm } = hookedService(w, COMPOSITION_READ, 3, () => w.service.revokeGrants(w.caller));
+    const issued = await service.issueGrant(w.caller, { entity_ids: w.entities });
+    if (!issued.ok) throw new Error(issued.reason);
+    arm();
+    const outcome = await w.navigate(issued.grant, { service });
+    expect(hook.fired()).toBe(true);
+    expect(reasonOf(outcome)).toBe("stale_empire_epoch");
+    expect((await grantRow(db, issued.grant.jti))?.consumed_at).not.toBeNull();
+    expect((await q("SELECT count(*)::int AS n FROM empire_grants WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(1);
+  });
+
+  it("«tilbakekall alle» rett før rotasjonens nye grant skrives: det nye grantet virker aldri", async () => {
+    const w = await world("rev-rotert");
+    const { hook, service, arm } = hookedService(w, "INSERT INTO empire_grants", 1, () => w.service.revokeGrants(w.caller));
+    const issued = await service.issueGrant(w.caller, { entity_ids: w.entities });
+    if (!issued.ok) throw new Error(issued.reason);
+    arm();
+    const outcome = await w.navigate(issued.grant, { service });
+    expect(hook.fired()).toBe(true);
+    if (!outcome.ok) throw new Error(outcome.reason);
+    await denied(w, outcome.grant, "stale_empire_epoch", { service });
+  });
+
+  it("«tilbakekall alle» rett før en vanlig utstedelse skrives: grantet virker aldri", async () => {
+    const w = await world("rev-utsted");
+    const { hook, service, arm } = hookedService(w, "INSERT INTO empire_grants", 1, () => w.service.revokeGrants(w.caller));
+    arm();
+    const issued = await service.issueGrant(w.caller, { entity_ids: w.entities });
+    if (!issued.ok) throw new Error(issued.reason);
+    expect(hook.fired()).toBe(true);
+    await denied(w, issued.grant, "stale_empire_epoch", { service });
+    // Et grant utstedt etter tilbakekallet virker.
+    const fresh = await service.issueGrant(w.caller, { entity_ids: w.entities });
+    if (!fresh.ok) throw new Error(fresh.reason);
+    expect((await w.navigate(fresh.grant, { service })).ok).toBe(true);
   });
 
   it("en virksomhet som fjernes mellom medlemskapskontrollen i empiren og epokelesingen gir ingen grant", async () => {

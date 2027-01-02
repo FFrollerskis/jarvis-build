@@ -196,8 +196,9 @@ export function createEmpireService(deps: EmpireServiceDeps): EmpireService {
   /**
    * Utstedelsen. Rekkefølgen er ufravikelig: (1) alle virksomhetene er med i eierens empire, (2) epokene leses FØRST (alt som endres etterpå gjør grantet foreldet ved neste verifikasjon),
    * (3) hver virksomhet vurderes på nytt etter øyeblikksbildet, (4) samme nivå og aldri T4, (5) signering og engangsposten skrives sammen med revisjonen. Ingen stille filtrering: ett avslag gir ingen grant.
+   * `expectedEmpireEpoch` (rotasjonen) er epoken det forbrukte beviset ble godkjent med: har den flyttet seg siden (f.eks. «tilbakekall alle» eller en endret sammensetning), gis det ikke noe nytt bevis.
    */
-  async function issueCore(presenter: Presenter, ids: readonly string[], taskId: string | undefined, cause: DenialCause): Promise<Issued> {
+  async function issueCore(presenter: Presenter, ids: readonly string[], taskId: string | undefined, cause: DenialCause, expectedEmpireEpoch?: number): Promise<Issued> {
     const composition = await readComposition(deps.pool, home, presenter.person_id);
     if (composition === null) deny("empire_missing");
     const inEmpire = new Set(composition.entries.map((entry) => entry.entity_id));
@@ -212,6 +213,7 @@ export function createEmpireService(deps: EmpireServiceDeps): EmpireService {
     });
     if (reading.device_key_revoked) deny("device_revoked");
     if (reading.session_revoked) deny("session_revoked");
+    if (expectedEmpireEpoch !== undefined && reading.epochs.empire_epoch !== expectedEmpireEpoch) deny("stale_empire_epoch");
 
     // Sammensetningen leses på nytt ETTER epoke-øyeblikksbildet: en fjerning mellom de to lesingene er allerede med i bildets epoke og ville ellers blitt stående i grantet.
     const current = await readComposition(deps.pool, home, presenter.person_id);
@@ -349,7 +351,7 @@ export function createEmpireService(deps: EmpireServiceDeps): EmpireService {
         // Rotasjon: hele kontrollen kjøres på nytt (kallerens tilstand og hver virksomhet) før et nytt grant gis. Feiler den, gis verken oversikt eller grant; det brukte grantet forblir brukt.
         state.cause = {};
         const fresh = (state.presenter = await requirePresenter(deps, caller, CHANGE_REQUIREMENTS, now()));
-        const rotated = await issueCore(fresh, verification.proof.entities.map((entity) => entity.entity_id), caller.task_id, state.cause);
+        const rotated = await issueCore(fresh, verification.proof.entities.map((entity) => entity.entity_id), caller.task_id, state.cause, verification.proof.epochs.empire_epoch);
         await withTenantTransaction(deps.pool, home, (client) =>
           auditEmpire(client, deps, subjectOf(caller, fresh), {
             type: EMPIRE_GRANT_AUDIT_TYPES.navigated,
@@ -375,6 +377,8 @@ export function createEmpireService(deps: EmpireServiceDeps): EmpireService {
           jti = parsed.success ? parsed.data : deny("invalid_request");
         }
         const revoked = await withTenantTransaction(deps.pool, home, async (client) => {
+          // «Alle» øker empire-epoken i SAMME transaksjon: et bevis som skrives samtidig (utstedelse eller rotasjon) ble til før tilbakekallet og blir foreldet, selv om raden ikke fantes da oppdateringen under kjørte.
+          if (jti === null) await client.query("UPDATE empires SET composition_epoch = composition_epoch + 1 WHERE tenant_id = $1 AND person_id = $2", [home, presenter.person_id]);
           const result = await client.query(
             `UPDATE empire_grants SET revoked_at = clock_timestamp(), revoked_by = $2
               WHERE tenant_id = $1 AND person_id = $2 AND revoked_at IS NULL AND consumed_at IS NULL AND ($3::text IS NULL OR jti = $3)`,
