@@ -107,7 +107,7 @@ describe("SECFIX4 register: form og innhold", () => {
     ]);
     const effectJobs = REGISTER.jobs.filter((j) => j.class === "effect").map((j) => j.job).sort();
     expect(effectJobs).toEqual([
-      "comms-reply-sweep", "evolution-radar-sweep", "executive-drain", "experience-ledger-projector", "finance-reconcile-sweep", "knowledge-gap-detect", "knowledge-sync-runner", "memory-reembed-boot-kick", "memory-reembed-sweep",
+      "comms-reply-sweep", "evolution-radar-sweep", "executive-drain", "experience-event-consumer", "experience-ledger-projector", "finance-reconcile-sweep", "knowledge-gap-detect", "knowledge-sync-runner", "memory-reembed-boot-kick", "memory-reembed-sweep",
       "memory-retention-sweep", "neonomics-sweep", "stripe-payment-sync", "vipps-payment-sync", "wallester-sweep", "worker-executive-drain"
     ]);
   });
@@ -317,9 +317,11 @@ describe("SECFIX4 register: planlagte kjøringer", () => {
       "apps/api/src/diagnostic-index-wiring.ts": ["startDiagnosticIndexProjector"],
       // WP-CI1a: erfaringsregisteret (bak JARVIS_CI_EXPERIENCE); jobbene `experience-ledger-projector` (effect, underBrake) og `experience-ledger-retention` (stop) i registeret
       "apps/api/src/experience-ledger-wiring.ts": ["startExperienceLedger"],
+      // WP-DX1b: utboks-konsumentene (bak JARVIS_EVENT_BACKBONE og erfaringsregisteret); jobben `experience-event-consumer` (effect, underBrake) i registeret. Løkken bruker erfaringsregisterets fabrikk (ingen egen setInterval).
+      "apps/api/src/event-consumers.ts": ["startEventConsumers"],
       // WP-JX7a: kunnskapshullene (bak JARVIS_KNOWLEDGE_GAP); jobbene `knowledge-gap-detect` (effect, underBrake) og `knowledge-gap-sweep` (stop) i registeret
       "apps/api/src/knowledge-gap-wiring.ts": ["startKnowledgeGaps"],
-      "apps/api/src/main.ts": ["startApiIncidentProducers", "startDiagnosticIndexProjector", "startExperienceLedger", "startFollowUpPush", "startKnowledgeGaps", "startSweeps", "startUptimeHeartbeat", "startWorkerRegistry"], "apps/api/src/mc-membership.ts": ["startMcMembershipV2"],
+      "apps/api/src/main.ts": ["startApiIncidentProducers", "startDiagnosticIndexProjector", "startEventConsumers", "startExperienceLedger", "startFollowUpPush", "startKnowledgeGaps", "startSweeps", "startUptimeHeartbeat", "startWorkerRegistry"], "apps/api/src/mc-membership.ts": ["startMcMembershipV2"],
       "apps/api/src/mc-security-events.ts": ["startMcSecurityEvents"], "apps/api/src/org-sessions-wiring.ts": ["startOrgSessions"],
       // WP-EV11: oppstartskoblingen (bygger kjøretiden og returnerer den); selve nattjobben `evolution-outcome-ledger-sweep` er en DailyScheduler-jobb i main.ts og står i registeret
       "apps/api/src/outcome-ledger-wiring.ts": ["startOutcomeLedger"],
@@ -395,6 +397,10 @@ describe("SECFIX4 kobling (RØD mot koden før fiksen): bremsen er faktisk koble
     expect(has(code("apps/api/src/kill-switch-brake.ts"), /underBrake\(\s*brake\s*,\s*EXECUTIVE_DRAIN_JOB\s*,\s*\(\)\s*=>\s*drain\(\s*mayContinue\s*\)\s*,\s*\{\s*logEveryMs\s*:\s*EXECUTIVE_DRAIN_LOG_EVERY_MS\s*\}\s*\)\s*\.catch\(\s*onError\s*\)/), "kill-switch-brake.ts: executiveDrainTick pakker drain i underBrake med demperen og fanger feil").toBe(true);
     expect(has(code("apps/api/src/kill-switch-brake.ts"), /const mayContinue\s*=\s*\(\)\s*:\s*Promise<boolean>\s*=>\s*underBrake\(\s*brake\s*,\s*EXECUTIVE_DRAIN_JOB\s*,\s*async\s*\(\)\s*=>\s*undefined\s*,\s*\{\s*logEveryMs\s*:\s*EXECUTIVE_DRAIN_LOG_EVERY_MS\s*\}\s*\)/), "kill-switch-brake.ts: mayContinue er en ny lesing av bremsen (samme jobb, samme demper)").toBe(true);
     expect(has(code("apps/api/src/comms-wiring.ts"), /underBrake\(\s*input\.killSwitch\s*,\s*"comms-reply-sweep"/), "comms-wiring.ts: underBrake(input.killSwitch, comms-reply-sweep)").toBe(true);
+    // WP-DX1b: hele konsumentrunden står under den delte bryteren (jobbnavnet er konstanten med registerets navn), og main.ts gir den DELTE bryteren.
+    expect(code("apps/api/src/event-consumers.ts")).toContain('export const EVENT_CONSUMER_JOB = "experience-event-consumer";');
+    expect(has(code("apps/api/src/event-consumers.ts"), /await underBrake\(\s*killSwitch\s*,\s*EVENT_CONSUMER_JOB\s*,\s*drain\s*,/), "event-consumers.ts: underBrake(killSwitch, EVENT_CONSUMER_JOB, drain, ...)").toBe(true);
+    expect(has(main, /startEventConsumers\(\{[^}]*\bkillSwitch\b/), "main.ts: startEventConsumers({ ..., killSwitch, ... })").toBe(true);
   });
 
   it("HVER daglig effekt-jobb i main.ts er hele tilbakekallet i `.start(() => underBrakeDaily(<bremse>, «<jobb>», ...))` til SIN DailyScheduler, og svaret fra underBrakeDaily returneres uendret (utfallet sier om bremsen var PÅ eller ulesbar; en hoppet dag ser aldri ut som en vanlig fullføring)", () => {

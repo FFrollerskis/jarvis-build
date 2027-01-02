@@ -968,3 +968,45 @@ export async function readConsumerCursor(pool: pg.Pool, tenantId: string, consum
   if (row === undefined) return null;
   return { tenant_id: tenantId, consumer_id: consumerId, position: { tx_id: row.last_tx, seq: row.last_seq }, blocked: blockedOf(row), updated_at: row.updated_at };
 }
+
+/** Hvor mange ventende hendelser `readConsumerLag` teller; er det flere, meldes tallet som dette taket. */
+export const OUTBOX_LAG_COUNT_CAP = 1000;
+
+export interface ConsumerLag {
+  readonly cursor: ConsumerCursor | null;
+  /** Ikke-leverte hendelser etter markøren (uten markør: fra begynnelsen), høyst `OUTBOX_LAG_COUNT_CAP`. */
+  readonly pending: number;
+  /** Alder i ms (databasens klokke) på den eldste ikke-leverte blant disse; `null` uten ventende. */
+  readonly oldest_pending_age_ms: number | null;
+  /** Markøren eller tabellen har en tx-id fra «fremtiden» (logisk restore til ny klynge): ingenting leveres før gjenopprettingsregimet er kjørt. */
+  readonly xid_regression: boolean;
+}
+
+const LAG_SQL = `
+  WITH snap AS (SELECT pg_snapshot_xmax(pg_current_snapshot()) AS h_max),
+  pending AS (
+    SELECT e.recorded_at FROM events e
+     WHERE e.tenant_id = $1 AND (e.tx_id, e.seq) > ($2::xid8, $3::bigint)
+     ORDER BY e.tx_id, e.seq
+     LIMIT $4
+  )
+  SELECT (SELECT count(*)::int FROM pending) AS pending,
+         (SELECT (extract(epoch FROM (clock_timestamp() - min(recorded_at))) * 1000)::float8 FROM pending) AS oldest_ms,
+         ($2::xid8 >= snap.h_max)
+           OR COALESCE((SELECT f.tx_id >= snap.h_max FROM events f WHERE f.tenant_id = $1 ORDER BY f.tx_id DESC, f.seq DESC LIMIT 1), false) AS regression
+    FROM snap`;
+
+/**
+ * Forsinkelsen for ÉN konsument, uten lås og uten å skrive noe (helsesjekken og eierens `status` venter aldri på en konsument som kjører). Kun tall og tider: aldri innhold fra hendelsene.
+ */
+export async function readConsumerLag(pool: pg.Pool, tenantId: string, consumerId: string): Promise<ConsumerLag> {
+  const cursor = await readConsumerCursor(pool, tenantId, consumerId);
+  const position = cursor?.position ?? { tx_id: "0", seq: "0" };
+  const row = (
+    await withTenantTransaction(pool, tenantId, async (client) => {
+      await client.query("SET LOCAL statement_timeout = '10s'");
+      return client.query(LAG_SQL, [tenantId, position.tx_id, position.seq, OUTBOX_LAG_COUNT_CAP]);
+    })
+  ).rows[0] as { pending: number; oldest_ms: number | null; regression: boolean };
+  return { cursor, pending: row.pending, oldest_pending_age_ms: row.oldest_ms, xid_regression: row.regression };
+}

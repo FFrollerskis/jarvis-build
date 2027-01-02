@@ -181,6 +181,7 @@ import { parseIncidentProducerConfig, startApiIncidentProducers } from "./incide
 import { startDiagnosticIndexProjector } from "./diagnostic-index-wiring.ts";
 import { startExperienceLedger } from "./experience-ledger-wiring.ts";
 import { taskEventHooksFromEnv } from "./event-backbone.ts";
+import { startEventConsumers } from "./event-consumers.ts";
 import { identityPresenceOrExit } from "./identity-presence-wiring.ts";
 import { empireOrExit } from "./empire-wiring.ts";
 import { startKnowledgeGaps } from "./knowledge-gap-wiring.ts";
@@ -1829,6 +1830,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   const ownerUiVision = visionRuntime === null ? null : { status: visionRuntime.api.status !== undefined, retention: visionRuntime.api.retention !== undefined };
   // WP-CI1a (HF6 CI-1): erfaringsregisteret (passiv fangst av referanser og lukkede trekk) med prosjektoren (under nødbremsen) og oppryddingen (kun sletting av utløpte rader). AV uten `JARVIS_CI_EXPERIENCE=true` (ingen porter, timere, ruter eller databasekall); en ukjent verdi stopper oppstarten. Startes FØR eier-flaten, som viser flaten `experience` kun når registeret er montert (WP-CI1b).
   const experienceLedger = startExperienceLedger({ pool, env: process.env, gateway: toolGateway, killSwitch, tenantId: owner.tenant_id });
+  // WP-DX1b: utboks-konsumentene (`ci.experience-ledger` vekker prosjektoren når en jobb er avsluttet). Kun med BÅDE `JARVIS_EVENT_BACKBONE=on` og erfaringsregisteret på; under nødbremsen; ingen modell eller verktøy.
+  startEventConsumers({ pool, env: process.env, killSwitch, tenantId: owner.tenant_id, ledger: experienceLedger });
   const ownerUi = createOwnerUiWiring({ env: stepUpGate.env, situations: situationSignals.api !== null ? { tools: situationSignals.tools, feedback: situationSignals.api.feedback !== undefined } : null, vision: ownerUiVision, ledger: true, experience: experienceLedger !== undefined });
   if (ownerUi.log) (ownerUi.state === "on" ? console.log : console.error)(JSON.stringify(ownerUi.log));
   // WP-JX7a (HF5 JX-7a): kunnskapshull fra pålitelige signaler (passiv deteksjon under nødbremsen, opprydding og eierens innsynsflate). AV uten `JARVIS_KNOWLEDGE_GAP=on` (ingen porter, timere, ruter, logglinjer eller databasekall).

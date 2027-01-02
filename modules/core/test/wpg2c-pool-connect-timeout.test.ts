@@ -227,6 +227,8 @@ describe("C: vakt - variabelen når ALLE tjenester som lager en pool", () => {
     "apps/api/src/expert-registry-main.ts": "migrate",
     // WP-CI1a: eier-CLI-en for erfaringsregisteret (`ops/nas/experience-ledger.sh` -> `docker compose run migrate`) lager en pool som RUNTIME-rollen (RLS og sperrene skal gjelde); den kjører i migrate-bildet og får dermed migrates miljø.
     "apps/api/src/experience-ledger-main.ts": "migrate",
+    // WP-DX1b: eier-CLI-en for utboks-konsumentene (`docker compose run api`) leser og hopper som RUNTIME-rollen; den kjører i api-bildet og får dermed apis miljø (flagget og eier-id-en).
+    "apps/api/src/event-consumers-main.ts": "api",
     // WP-EV8 del a: eier-CLI-en for utgivelsesregisteret (`ops/nas/release.sh` -> `docker compose run migrate`) leser som RUNTIME-rollen og lager en admin-pool kun ved en bekreftet skriving; den kjører i migrate-bildet og får dermed migrates miljø.
     "apps/api/src/release-main.ts": "migrate",
     // WP-MCE1: eier-CLI-en for sikkerhetsnivå per virksomhet (`ops/nas/empire-tier.sh` -> `docker compose run migrate`) lager sin EGEN admin-pool; den kjører i migrate-bildet og får dermed migrates miljø.

@@ -17,7 +17,8 @@ import { connectionsOrExit, standardProcessCaches } from "./connections-wiring.t
 import { orgRuntimeOrExit } from "./org-runtime-wiring.ts";
 import { aiEgressOrExit } from "./ai-egress-wiring.ts";
 import { createWatchdogIncidentBridge, parseIncidentProducerConfig } from "./incident-producers.ts";
-import { taskEventHooksFromEnv } from "./event-backbone.ts";
+import { parseEventBackboneFlag, taskEventHooksFromEnv } from "./event-backbone.ts";
+import { eventConsumerHealthCheck } from "./event-consumer-health.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
 import { createModelKeyBlockedCheck, createOwnerControlsService } from "./provider-pause.ts";
 import { connectorStopFacts } from "./self-model-connectors.ts";
@@ -742,6 +743,8 @@ const watchdog = new Watchdog(watchdogAlertSink, killSwitch);
 watchdog.register(databaseCheck(pool));
 // WP-OPS2a K2 (JARVIS-041): workeren claimer på tvers av tenants, så fastlåste jobber telles i ALLE tenants (ikke bare eierens); meldingen er uendret så lenge det finnes én tenant. Eierens tenant vurderes alltid først (fiks 1, A-L5).
 watchdog.register(stuckTasksAllTenantsCheck(pool, { ownerTenantId: owner.tenant_id }));
+// WP-DX1b: blokkert eller etterslepende utboks-konsument (kun lesing). Registreres kun med `JARVIS_EVENT_BACKBONE=on`: uten flagget finnes det ingen hendelser å etterslepe.
+if (parseEventBackboneFlag(process.env)) watchdog.register(eventConsumerHealthCheck(pool, owner.tenant_id));
 // D-187 (BLOCKER B2, arkitekt-order D187 mot PR #96): begge miljøvariablene
 // valideres FØR bruk - `parseCostHardLimitOre`/`parseWatchdogIntervalMs`
 // kaster ved enhver eksplisitt oppgitt, ugyldig verdi (fail-closed oppstart)

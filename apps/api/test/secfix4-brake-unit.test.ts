@@ -79,8 +79,9 @@ describe("SECFIX4 register: streng parser", () => {
     // WP-JX5a: +`telephony-sweep` (stop). Samlet: 51 -> 55, effect 13 -> 14, config 11 -> 12 og stop 8 -> 10.
     // WP-JX7a: +`knowledge-gap-detect` (effect) og `knowledge-gap-sweep` (stop: utløper og sletter kun). Samlet: 55 -> 57, effect 14 -> 15 og stop 10 -> 11.
     // WP-WIRE1a: -`device-registry-refresh` (eneste `read`-jobb: kalte en tom metode; tidtakeren er fjernet). Samlet: 57 -> 56 og read 1 -> 0.
-    expect(reg.jobs.size).toBe(56); // 52 i api-prosessen + 4 egne for worker-containeren (SECFIX4b: worker-executive-drain, knowledge-sync-runner, worker-watchdog-tick, worker-watchdog-heartbeat)
-    expect(count(reg.jobs)).toEqual({ effect: 15, guarded: 11, config: 12, stop: 11, exempt: 7 });
+    // WP-DX1b: +`experience-event-consumer` (effect: kvitterer utbokshendelser og vekker prosjektoren). Samlet: 56 -> 57 og effect 15 -> 16.
+    expect(reg.jobs.size).toBe(57); // 53 i api-prosessen + 4 egne for worker-containeren (SECFIX4b: worker-executive-drain, knowledge-sync-runner, worker-watchdog-tick, worker-watchdog-heartbeat)
+    expect(count(reg.jobs)).toEqual({ effect: 16, guarded: 11, config: 12, stop: 11, exempt: 7 });
     expect(brakeRegister()).toBe(reg); // statiske data leses én gang (bremsetilstanden caches aldri)
   });
 

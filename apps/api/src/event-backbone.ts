@@ -17,6 +17,8 @@ import { createExperiencePorts } from "./experience-ledger-wiring.ts";
  * `modules/learning/src/producers/tasks.ts` (samme porter, samme funksjoner): slettet, helse/begrenset eller ukjent område gir ingen hendelse, og kun eierens egne tenanter (eksterne organisasjoner er DEFERRED).
  * Aktøren er en tjeneste (aldri `user:`); personen nås via `task_id`. En feil her kan aldri påvirke jobben: køen ruller kroken tilbake til sitt eget savepoint.
  */
+/** Konsument-id i utboksen (`event_consumer_cursors`). Delt mellom konsumenten (api), vakthundsjekken (worker) og eierens kommandolinje. */
+export const EXPERIENCE_CONSUMER_ID = "ci.experience-ledger";
 export const EVENT_BACKBONE_FLAG = "JARVIS_EVENT_BACKBONE";
 export const TASK_EVENT_SOURCE = "core.tasks";
 export const TASK_EVENT_ACTOR = "service:core.tasks";
