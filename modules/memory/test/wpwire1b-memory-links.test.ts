@@ -235,6 +235,12 @@ describe("negative: hva som ikke får lenker", () => {
     expect(await links(w.tenant)).toEqual(before.links);
     expect(await relations(w.tenant)).toEqual(before.relations);
     expect((await admin.query("SELECT count(*)::int AS n FROM memory_items WHERE tenant_id = $1 AND status = 'quarantined'", [w.tenant])).rows[0].n).toBe(3);
+    // Samme ytring: et gjett i karantene skrevet FØR et aktivt faktum - det aktive får aldri `related` til forslaget.
+    await say(w.linked, w.tenant, "Jeg tror noe og vet noe annet", [
+      { subject: "gjett-båt", content: "Ola eier kanskje en båt", confidence: 0.2 },
+      { subject: "sykkel", content: "Ola har en sykkel" }
+    ]);
+    expect(await links(w.tenant)).toEqual(before.links);
   });
 
   it("ubetrodd innhold skriver aldri graf, heller ikke når det oppdaterer en aktiv rad som alt er ubetrodd", async () => {
