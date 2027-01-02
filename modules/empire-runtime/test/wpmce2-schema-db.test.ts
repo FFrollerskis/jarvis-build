@@ -137,6 +137,29 @@ describe("192: sammensetningen og epoken", () => {
     expect(await epoch("emp-schema")).toBe(3);
   });
 
+  it("CHECK-en alene (triggerne av, som ved gjenoppretting) krever at fjerningsfeltene hører sammen", async () => {
+    const client = await db.adminPool.connect();
+    const insert = (id: string, removedAt: string, removedBy: string, removedSession: string) =>
+      client.query(
+        `INSERT INTO empire_entities (entry_id, tenant_id, empire_id, entity_tenant_id, added_by, source, removed_at, removed_by, removed_session_id)
+         VALUES ($1, $2, 'emp-schema', $3, 'p', 'api', ${removedAt}, ${removedBy}, ${removedSession})`,
+        [id, HOME, ENT2]
+      );
+    try {
+      await client.query("BEGIN");
+      await client.query("SET LOCAL session_replication_role = replica");
+      for (const [id, at, by, session] of [["entry-ck-1", "now()", "NULL", "NULL"], ["entry-ck-2", "NULL", "'p'", "NULL"], ["entry-ck-3", "NULL", "NULL", "'s'"]] as const) {
+        await client.query("SAVEPOINT before_insert");
+        await expect(insert(id, at, by, session), id).rejects.toThrow(/empire_entities_removal_ck/);
+        await client.query("ROLLBACK TO SAVEPOINT before_insert");
+      }
+      expect((await insert("entry-ck-ok", "now()", "'p'", "'s'")).rowCount).toBe(1);
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+  });
+
   it("ingen sletting eller tømming, heller ikke som admin utenom en erasure-transaksjon", async () => {
     await expect(db.adminPool.query("DELETE FROM empire_entities WHERE entry_id = 'entry-1'")).rejects.toThrow(/empire_delete_forbidden/);
     await expect(db.adminPool.query("DELETE FROM empires WHERE empire_id = 'emp-schema'")).rejects.toThrow(/empire_delete_forbidden/);

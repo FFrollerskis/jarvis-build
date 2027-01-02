@@ -1,9 +1,9 @@
-import { generateKeyPairSync, sign } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { DEFAULT_ORG_LOCK_POLICY, EXTERNAL_TENANT_POLICY_TEMPLATE, IdentityContextSchema, authorityPolicyDigest, orgLockPolicyDigest } from "@jarvis/contracts";
-import { CompanyLockAdminService, SecretRefRegistry, SessionGrantService } from "@jarvis/core";
+import { CompanyLockAdminService, PgApprovalStore, SecretRefRegistry, SessionGrantService } from "@jarvis/core";
 import { empireGrantSigningBytes } from "@jarvis/empire";
-import { createEmpireService, applyOwnerTierChange, readTierView, type EmpireGrant, type NavigateOutcome } from "../src/index.ts";
+import { createEmpireService, applyOwnerTierChange, readTierView, reconcileTier, type EmpireGrant, type NavigateOutcome } from "../src/index.ts";
 import { TEST_CATALOG, addMember, registerConnection, seedBusiness, setLifecycle, startTierDb, type TierDb } from "./support/db.ts";
 import { newDeviceKeys, seedSession } from "./support/empire-fixtures.ts";
 import { auditRows, authorityFor, createWorld, grantRow, hookedPool, limitDevice, type World } from "./support/empire-world.ts";
@@ -28,6 +28,30 @@ const world = (label: string, options?: Parameters<typeof createWorld>[2]): Prom
 };
 const q = (sql: string, params: unknown[] = []) => db.adminPool.query(sql, params);
 const reasonOf = (outcome: { ok: boolean; reason?: string }): string => (outcome.ok ? "ok" : (outcome as { reason: string }).reason);
+
+/** Eierforholdet er uforanderlig uten en eksplisitt overdragelse (databasevakten); testen gjør den overdragelsen. */
+const makeExternal = async (tenant: string): Promise<void> => {
+  const client = await db.adminPool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT set_config('jarvis.org_relation_change', 'on', true)");
+    await client.query("UPDATE organizations SET ownership_relation = 'external' WHERE tenant_id = $1", [tenant]);
+    await client.query("COMMIT");
+  } finally {
+    client.release();
+  }
+};
+
+/** En engangsgodkjenning slik eierendringen av et nivå krever den (forbrukt i `approvals`). */
+const consumedApproval = async (tenant: string, person: string): Promise<string> => {
+  const nonce = `nonce-${randomBytes(12).toString("hex")}`;
+  const consumed = await new PgApprovalStore(db.appPool).consume({
+    nonce, tenant_id: tenant, tool_id: "empire_tier", action: "set_tier", parameters: {}, parameters_hash: "0".repeat(64), requester_person_id: person, approver_person_id: person,
+    approving_device_id: "device-test", issued_at: new Date().toISOString(), expires_at: new Date(Date.now() + 60_000).toISOString()
+  });
+  expect(consumed).toBe(true);
+  return nonce;
+};
 
 const denied = async (w: World, grant: EmpireGrant, reason: string, options: Parameters<World["navigate"]>[1] = {}): Promise<NavigateOutcome> => {
   const outcome = await w.navigate(grant, options);
@@ -266,16 +290,7 @@ describe("MCE2 hva som kan inngå", () => {
     expect(await add(await business("fremtidig", { validFrom: new Date(Date.now() + day) }))).toBe("membership_inactive");
     expect(await add(await business("medlem", { role: "member" }))).toBe("ok");
     const external = await business("ekstern", { role: "member" });
-    // Eierforholdet er uforanderlig uten en eksplisitt overdragelse (databasevakten).
-    const client = await db.adminPool.connect();
-    try {
-      await client.query("BEGIN");
-      await client.query("SELECT set_config('jarvis.org_relation_change', 'on', true)");
-      await client.query("UPDATE organizations SET ownership_relation = 'external' WHERE tenant_id = $1", [external]);
-      await client.query("COMMIT");
-    } finally {
-      client.release();
-    }
+    await makeExternal(external);
     expect(await add(external)).toBe("external_entity");
     const suspended = await business("stoppet", { role: "member" });
     await setLifecycle(db.adminPool, suspended, "active", "suspended");
@@ -326,6 +341,45 @@ describe("MCE2 hva som kan inngå", () => {
     expect(inClosed).toHaveLength(1);
     expect(inClosed[0]?.sql).toContain("FROM person_tenants");
     expect(inClosed[0]?.sql).not.toContain("organizations");
+  });
+
+  it("list() viser hver virksomhets egnethet, livssyklus, nivå og sperregrunn, og leser ikke nivå eller inventar uten medlemskap og eierskap", async () => {
+    const w = await world("liste", { entities: 8 });
+    const [fine, suspended, external, lapsed, root, unknown, raised, pending] = w.entities as [string, string, string, string, string, string, string, string];
+    const actor = { person_id: w.owner, source: "api" as const };
+    // Eieren har hevet nivået over gulvet: det lagrede nivået vises, ikke gulvet.
+    const before = (await reconcileTier(db.appPool, TEST_CATALOG, raised, actor)).view;
+    const change = { tenant_id: raised, from_tier: "T1" as const, to_tier: "T3" as const, inventory_digest: before.inventory_digest as string, tier_epoch: 1 };
+    expect((await applyOwnerTierChange(db.appPool, TEST_CATALOG, change, actor, await consumedApproval(raised, w.owner))).ok).toBe(true);
+    // Gulvet har steget siden tildelingen: det vises straks, merket som ventende heving.
+    await reconcileTier(db.appPool, TEST_CATALOG, pending, actor);
+    await registerConnection(db.adminPool, pending, "github");
+    await setLifecycle(db.adminPool, suspended, "active", "suspended");
+    await registerConnection(db.adminPool, external, "neonomics");
+    await makeExternal(external);
+    await registerConnection(db.adminPool, lapsed, "neonomics");
+    await q("UPDATE person_tenants SET status = 'suspended', status_reason = 'test' WHERE person_id = $1 AND tenant_id = $2", [w.owner, lapsed]);
+    await new SecretRefRegistry(db.adminPool).register(
+      { tenant_id: root, environment: "prod", purpose: "recovery", connector_id: null, credential_ref: null, vault_locator: `orgs/${root}/prod/KEY_T4`, risk_class: "special", allowed_job_classes: ["interactive"] },
+      `person:${w.owner}`
+    );
+    await registerConnection(db.adminPool, unknown, "ukjent_system");
+
+    const listed = await w.service.list(w.caller);
+    if (!listed.ok) throw new Error(listed.reason);
+    const rows = listed.entities.map((e) => [e.entity_id, e.eligible, e.blocked_by, e.lifecycle, e.tier, e.raise_pending, e.restricted_finance]);
+    expect(rows).toEqual([
+      [fine, true, null, "active", "T1", false, false],
+      [suspended, false, "entity_not_active", "suspended", "T1", false, false],
+      [external, false, "external_entity", null, null, false, false],
+      [lapsed, false, "membership_inactive", null, null, false, false],
+      [root, false, "tier_not_grantable", "active", "T4", false, false],
+      [unknown, false, "tier_unresolved", null, null, false, false],
+      [raised, true, null, "active", "T3", false, false],
+      [pending, true, null, "active", "T3", true, false]
+    ]);
+    // Lesevisningen tildeler aldri et nivå.
+    expect((await q("SELECT count(*)::int AS n FROM entity_security_tiers WHERE tenant_id = ANY($1)", [[fine, suspended, external, lapsed, root, unknown]])).rows[0].n).toBe(0);
   });
 
   it("T4 aldri, ulike nivåer aldri, og ingen stille filtrering", async () => {
@@ -673,6 +727,85 @@ describe("MCE2 kontroller som holder alene", () => {
     const fresh = await service.issueGrant(w.caller, { entity_ids: w.entities });
     if (!fresh.ok) throw new Error(fresh.reason);
     expect((await w.navigate(fresh.grant, { service })).ok).toBe(true);
+  });
+
+  it("epokene leses FØR virksomhetene vurderes: en endring etter epokelesingen gjør det utstedte grantet foreldet", async () => {
+    const w = await world("rekkefolge");
+    // Medlemskapsoppslag i en utstedelse med to virksomheter: epokekilden (1-2), så vurderingen (3-4). Endringen kommer rett før vurderingens første oppslag; leste epokene etter vurderingen, ville de inneholdt den.
+    const { hook, service, arm } = hookedService(w, "FROM person_tenants WHERE person_id", 3, () => q("UPDATE person_tenants SET limits = '{\"approval_limit_minor\": 1}'::jsonb WHERE person_id = $1 AND tenant_id = $2", [w.owner, w.entities[0]]));
+    arm();
+    const issued = await service.issueGrant(w.caller, { entity_ids: w.entities });
+    if (!issued.ok) throw new Error(issued.reason);
+    expect(hook.fired()).toBe(true);
+    await denied(w, issued.grant, "stale_membership_epoch", { service });
+  });
+
+  it("et sesjonsgrant som tilbakekalles etter presentatørsjekken, gir ingen grant", async () => {
+    const w = await world("sesjon-utsted");
+    const { hook, service, arm } = hookedService(w, COMPOSITION_READ, 1, () => q("UPDATE session_grants SET revoked_at = now() WHERE grant_id = $1", [w.session.session_grant_id]));
+    arm();
+    const outcome = await service.issueGrant(w.caller, { entity_ids: w.entities });
+    expect(hook.fired()).toBe(true);
+    expect(reasonOf(outcome)).toBe("session_revoked");
+    expect((await q("SELECT count(*)::int AS n FROM empire_grants WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(0);
+  });
+
+  it("et sesjonsgrant som tilbakekalles midt i en navigasjon, gir sikkerhetshendelse og brenner ikke grantet", async () => {
+    const w = await world("sesjon-naviger");
+    const { hook, service, arm } = hookedService(w, COMPOSITION_READ, 1, () => q("UPDATE session_grants SET revoked_at = now() WHERE grant_id = $1", [w.session.session_grant_id]));
+    const issued = await service.issueGrant(w.caller, { entity_ids: w.entities });
+    if (!issued.ok) throw new Error(issued.reason);
+    arm();
+    const outcome = await w.navigate(issued.grant, { service });
+    expect(hook.fired()).toBe(true);
+    expect(reasonOf(outcome)).toBe("session_revoked");
+    expect(outcome.ok === false && outcome.security_event).toMatchObject({ kind: "revoked_credential_used", claims_verified: true, jti: issued.grant.jti });
+    expect((await grantRow(db, issued.grant.jti))?.consumed_at).toBeNull();
+    expect((await auditRows(db, w.home, "empire.security_event")).map((r) => r.action)).toEqual(["revoked_credential_used"]);
+  });
+
+  it("en uventet databasefeil er et avslag uten detaljer: ingen kast, ingenting utstedt, og feilteksten logges ikke", async () => {
+    const w = await world("feil");
+    const grant = await w.issue();
+    const failing = (needle: string) => {
+      let armed = false;
+      const hook = hookedPool(db.appPool, (sql) => armed && sql.includes(needle), async () => {
+        throw new Error("intern-detalj-som-aldri-skal-logges");
+      });
+      return { hook, service: createEmpireService({ pool: hook.pool, catalog: TEST_CATALOG, authority: w.authority, home_tenant_id: w.home, now: w.now }), arm: (): void => void (armed = true) };
+    };
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const count = async (): Promise<number> => (await q("SELECT count(*)::int AS n FROM empire_grants WHERE tenant_id = $1", [w.home])).rows[0].n as number;
+      const issuing = failing("INSERT INTO empire_grants");
+      issuing.arm();
+      expect(await issuing.service.issueGrant(w.caller, { entity_ids: w.entities })).toEqual({ ok: false, reason: "unavailable" });
+      expect(issuing.hook.fired()).toBe(true);
+      expect(await count()).toBe(1);
+      // Feil under rotasjonen: det brukte grantet forblir brukt, men verken oversikt eller nytt grant gis.
+      const rotating = failing("INSERT INTO empire_grants");
+      const own = await rotating.service.issueGrant(w.caller, { entity_ids: w.entities });
+      if (!own.ok) throw new Error(own.reason);
+      rotating.arm();
+      expect(await w.navigate(own.grant, { service: rotating.service })).toEqual({ ok: false, reason: "unavailable" });
+      expect((await grantRow(db, own.grant.jti))?.consumed_at).not.toBeNull();
+      expect(await count()).toBe(2);
+      // Feil i engangsporten: porten svarer «utilgjengelig», og grantet er ikke forbrukt.
+      const consuming = failing("SET consumed_at");
+      const other = await consuming.service.issueGrant(w.caller, { entity_ids: w.entities });
+      if (!other.ok) throw new Error(other.reason);
+      consuming.arm();
+      expect(reasonOf(await w.navigate(other.grant, { service: consuming.service }))).toBe("replay_guard_unavailable");
+      expect((await grantRow(db, other.grant.jti))?.consumed_at).toBeNull();
+      expect(logged.mock.calls.map((call) => call.join(" "))).toEqual([
+        JSON.stringify({ msg: "empire_unavailable", action: "issue" }),
+        JSON.stringify({ msg: "empire_unavailable", action: "navigate" })
+      ]);
+    } finally {
+      logged.mockRestore();
+    }
+    expect((await w.navigate(grant)).ok).toBe(true);
+    expect((await auditRows(db, w.home, "empire.grant_denied")).map((r) => r.reason)).toEqual(["unavailable"]);
   });
 
   it("en virksomhet som fjernes mellom medlemskapskontrollen i empiren og epokelesingen gir ingen grant", async () => {
