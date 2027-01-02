@@ -42,18 +42,6 @@
       "tests": ["modules/memory/test/mc8b-memory-retrieval-isolation.test.ts", "modules/memory/test/mc8b-memory-retrieval-legs.test.ts"]
     },
     {
-      "id": "memory:MemoryExporter",
-      "kind": "export",
-      "file": "modules/memory/src/export.ts",
-      "symbols": ["MemoryExporter.exportAll", "MemoryExporter.exportSpace"],
-      "guard_entries": [],
-      "scope": ["tenant", "space"],
-      "status": "PARTIAL",
-      "reason": "RLS_ONLY: eierens menneskelesbare eksport (backup-visning) leser memory_items/decisions/commitments/messages/memory_versions UTEN eksplisitt tenant-filter i SQL; kun RLS holder raden tilbake. Resultatet skrives til lokal disk, ikke til en kaller.",
-      "followup": "Legg tenant_id/memory_space_id i de fem SELECT-ene og koble RetrievalGuard (liten endring, trenger eksport-test med to tenanter).",
-      "tests": []
-    },
-    {
       "id": "memory:MemoryJsonExporter",
       "kind": "export",
       "file": "modules/memory/src/export-json.ts",
@@ -1025,6 +1013,12 @@
       "reason_code": "AGGREGATE_OR_OPERATIONAL",
       "justification": "Kontrollsenter: driftsbok, jobber og kapasitet (tellere/storrelser); ingen innhold.",
       "symbols": ["readRunbooks", "readAllJobs", "readDatabaseCapacity", "readQueueCapacity"]
+    },
+    {
+      "file": "apps/api/src/control-center/policy-journal.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "WP-WIRE1a: Autoritet-senterets visning av policy-journalen for eierens egen tenant (tellinger per avgjørelse/grunnkode/klasse og de siste avslagene); kun lukkede metadata, person-, sesjons- og oppgave-id selekteres aldri; ikke lagret innhold.",
+      "symbols": ["readPolicyJournal"]
     },
     {
       "file": "apps/api/src/control-center/privacy-vision.ts",

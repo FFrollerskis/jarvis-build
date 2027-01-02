@@ -5,6 +5,7 @@ import { VisionCameraService, VisionCaptureService, VisionEmbeddingService, Visi
 import { FeedbackService, SignalLogService, SimulationService, SituationSignalsTransport, situationSignalsToolDefinitions } from "@jarvis/situations";
 import { OTHER, OWNER, startG4Db, TENANT_A, TENANT_B, type G4Db } from "../../../../modules/situations/test/support/wpg4-db.ts";
 import { ownerPredicate } from "../../src/control-center/register.ts";
+import { createExperienceLedger, type ExperienceLedger } from "../../src/experience-ledger-wiring.ts";
 import { createOwnerUiWiring } from "../../src/owner-ui/wiring.ts";
 import { createApiServer, type ApiDeps } from "../../src/server.ts";
 import type { VisionApiDeps, VisionStatusReport } from "../../src/vision-routes.ts";
@@ -24,6 +25,8 @@ export interface ApiReply { status: number; body: Json; headers: Headers; text: 
 export const OWNER_UI_ON_ENV: Readonly<Record<string, string>> = Object.freeze({ JARVIS_OWNER_UI: "on", JARVIS_OWNER_UI_SURFACES: "situations" });
 /** WP-UI1b: alle flater (UI1a + UI1b). */
 export const OWNER_UI_ALL_ENV: Readonly<Record<string, string>> = Object.freeze({ JARVIS_OWNER_UI: "on", JARVIS_OWNER_UI_SURFACES: "situations,vision,ledger" });
+/** WP-CI1b: de samme pluss erfaringsflaten (`experience` må monteres med `experience: true`). */
+export const OWNER_UI_EXPERIENCE_ENV: Readonly<Record<string, string>> = Object.freeze({ JARVIS_OWNER_UI: "on", JARVIS_OWNER_UI_SURFACES: "situations,vision,ledger,experience" });
 
 /** Ledger-testens registeroppslag: en klasse C-, D- og B-handling med kjent oppfølging; alt annet er ukjent (som klasse D). */
 export const LEDGER_REGISTRY = {
@@ -61,6 +64,8 @@ export interface ServerOptions {
   vision?: "full" | "minimal" | "off";
   /** WP-UI1b: `/tool-ledger/*` (`deps.toolLedger`). Standard `false`. */
   ledger?: boolean;
+  /** WP-CI1b: `/owner/experience-ledger*` (det EKTE erfaringsregisteret med flagget på; timerne startes aldri, prosjektoren kjøres av testen). Standard `false`. */
+  experience?: boolean;
 }
 export interface LedgerSeed { tenant?: string; tool?: string; reason?: string | null; external?: string | null; action?: string }
 export interface OwnerUiServer {
@@ -68,6 +73,8 @@ export interface OwnerUiServer {
   deps: ApiDeps;
   /** Endrer nødbremsen mens tjeneren kjører (lesingen er per forespørsel). */
   setKillSwitch(state: KillSwitchState): void;
+  /** Erfaringsregisteret tjeneren har montert (`experience: true`): prosjektoren kjøres med `projector.kick()`. */
+  experience?: ExperienceLedger;
   close(): Promise<void>;
 }
 
@@ -122,9 +129,21 @@ export async function startOwnerUiWorld(label: string): Promise<OwnerUiWorld> {
       const tools = situationSignalsToolDefinitions(new SituationSignalsTransport(situationSignals as never), { feedback: feedbackOn });
       const visionMode = options.vision ?? "off";
       const vision = visionMode === "off" ? undefined : visionDeps(visionMode === "full");
+      // Nødbremsens durable lesing (samme objekt for rutebremsen og erfaringsregisterets prosjektor); `absent` kobler den ikke inn i rutene.
+      const brake = { isActiveDurable: async (): Promise<boolean> => { if (state.kill === "unreadable") throw new Error("kill_switch_unreadable_in_test"); return state.kill === "active"; } };
+      // Erfaringsregisteret trenger hele verktøydefinisjonen (verktøy og handling), ikke bare klassen ledgeren bruker.
+      const experienceTools = {
+        get: (toolId: string, action: string) => {
+          const found = LEDGER_REGISTRY.get(toolId, action) as unknown as Record<string, unknown> | undefined;
+          return found === undefined ? undefined : ({ ...found, tool_id: toolId, action } as never);
+        }
+      };
+      const experience = options.experience === true
+        ? createExperienceLedger({ pool: db.appPool, env: { JARVIS_CI_EXPERIENCE: "true" }, gateway: experienceTools, killSwitch: brake, tenantId: TENANT_A, log: () => {} })
+        : undefined;
       const wiring = createOwnerUiWiring({
         env: options.env ?? OWNER_UI_ON_ENV, situations: mode === "off" ? null : { tools, feedback: feedbackOn },
-        vision: vision === undefined ? null : { status: vision.status !== undefined, retention: vision.retention !== undefined }, ledger: options.ledger === true
+        vision: vision === undefined ? null : { status: vision.status !== undefined, retention: vision.retention !== undefined }, ledger: options.ledger === true, experience: experience !== undefined
       });
       const deps = {
         grants: { verify: async (token: string) => (grants.has(token) ? { ok: true, grant: grants.get(token) } : { ok: false, reason: "grant_invalid" }) },
@@ -136,19 +155,19 @@ export async function startOwnerUiWorld(label: string): Promise<OwnerUiWorld> {
         ...(vision === undefined ? {} : { vision }),
         ...(options.ledger === true ? { toolLedger: { pool: db.appPool, gateway: LEDGER_REGISTRY } } : {}),
         ...(wiring.api !== null && options.withoutOwner !== true ? { ownerUi: wiring.api } : {}),
-        ...(state.kill === "absent" ? {} : {
-          emergencyBrake: {
-            killSwitch: { isActiveDurable: async (): Promise<boolean> => { if (state.kill === "unreadable") throw new Error("kill_switch_unreadable_in_test"); return state.kill === "active"; } },
-            pool: db.appPool, readTimeoutMs: 2000
-          }
-        })
+        ...(experience !== undefined ? { experienceLedger: experience.api } : {}),
+        ...(state.kill === "absent" ? {} : { emergencyBrake: { killSwitch: brake, pool: db.appPool, readTimeoutMs: 2000 } })
       } as unknown as ApiDeps;
       const http = createApiServer(deps);
       await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
       const server: OwnerUiServer = {
         base: `http://127.0.0.1:${(http.address() as AddressInfo).port}`, deps,
         setKillSwitch(next: KillSwitchState): void { state.kill = next; },
-        close: () => new Promise<void>((resolve) => { http.closeAllConnections(); http.close(() => resolve()); })
+        ...(experience !== undefined ? { experience } : {}),
+        close: async () => {
+          await experience?.stop();
+          await new Promise<void>((resolve) => { http.closeAllConnections(); http.close(() => resolve()); });
+        }
       };
       servers.push(server);
       return server;

@@ -488,9 +488,9 @@ function clippedOutput(output: unknown, serialized: string, max: number): { trun
   const text = (output as { summary_no?: unknown } | null)?.summary_no;
   const limit = Math.min(CLIPPED_SUMMARY_MAX_CHARS, Math.floor(max / 2));
   // For liten grense til at oppsummeringen får plass til merket: kun preview, så taket alltid holder.
-  if (typeof text !== "string" || limit < SUMMARY_CUT.length) return { truncated: true, preview: serialized.slice(0, max) };
+  if (typeof text !== "string" || limit < SUMMARY_CUT.length) return { truncated: true, preview: clipUtf16Safe(serialized, max) };
   const summary_no = text.length > limit ? `${clipUtf16Safe(text, limit - SUMMARY_CUT.length)}${SUMMARY_CUT}` : text;
-  return { truncated: true, summary_no, preview: serialized.slice(0, max - summary_no.length) };
+  return { truncated: true, summary_no, preview: clipUtf16Safe(serialized, max - summary_no.length) };
 }
 
 export class MeshToolExecutor {

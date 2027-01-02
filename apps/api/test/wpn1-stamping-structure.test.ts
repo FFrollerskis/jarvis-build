@@ -81,8 +81,10 @@ describe("C: wrapperne erstatter aldri den indre executoren", () => {
     expect(code(read("apps/api/src/executive.ts"))).toContain("screened.execute(call, callCtx)");
     // WP-SECFIX13: nivåsporingen (hva verktøyrunden har lest) ligger innerst i executive og sender alltid kallet videre uendret.
     expect(code(read("apps/api/src/executive.ts"))).toContain("return inner.execute(call, callCtx);");
+    // WP-CI1b: merkingen av strenge lesinger ligger ytterst i executive og sender kallet videre uendret (den setter kun et merke på jobbraden etterpå).
+    expect(code(read("apps/api/src/executive.ts"))).toContain("return await screenedTools.execute(call, callCtx);");
     // ingen annen implementasjon av ToolExecutor.execute i api-koden (utenom golden-suite sin gullkontroll og kall-videreformidlingen i worker-main)
-    expect(countBy(/\bexecute:\s*async\s*\(call/g)).toEqual({ "apps/api/src/cloud-tool-screen.ts": 1, "apps/api/src/conversation.ts": 1, "apps/api/src/executive.ts": 2 });
+    expect(countBy(/\bexecute:\s*async\s*\(call/g)).toEqual({ "apps/api/src/cloud-tool-screen.ts": 1, "apps/api/src/conversation.ts": 1, "apps/api/src/executive.ts": 3 });
   });
 });
 

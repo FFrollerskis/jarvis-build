@@ -291,7 +291,57 @@ export const REQUIRED_PROTECTED_PROBES = Object.freeze([
   // WP-SECFIX29: porten for utgående lesekall (se constitution.ts)
   "modules/tool-gateway/src/read-egress.ts",
   // Alle nivåer: pakkekatalogene (rot-`node_modules/`)
-  "node_modules/.modules.yaml"
+  "node_modules/.modules.yaml",
+  // WP-E3SWEEP: representative filer under katalogene (ekspertregisteret bæres av katalogsonden alene).
+  "modules/eval-lab/src/judge.ts", "modules/evolution-radar/src/verify.ts", "ops/supply/risk.ts", "modules/telephony/src/emergency.ts",
+  "modules/empire-runtime/src/store.ts", "modules/learning/src/projector.ts", "modules/knowledge-gap/src/service.ts",
+  "config/system/gates.json", "modules/connector-sdk/src/manifests/index.ts", "ops/nas/release.sh",
+  // WP-E3SWEEP: navnefamiliene i API-pakken (se constitution.ts)
+  "apps/api/src/empire-catalog.ts", "apps/api/src/empire-routes.ts", "apps/api/src/empire-tier-cli.ts", "apps/api/src/empire-tier-main.ts", "apps/api/src/empire-tier-service.ts", "apps/api/src/empire-wiring.ts",
+  "apps/api/src/eval-lab-wiring.ts", "apps/api/src/eval-lab.ts", "apps/api/src/evolution-radar-wiring.ts", "apps/api/src/evolution-radar.ts",
+  "apps/api/src/experience-ledger-cli.ts", "apps/api/src/experience-ledger-main.ts", "apps/api/src/experience-ledger-routes.ts", "apps/api/src/experience-ledger-wiring.ts",
+  "apps/api/src/expert-lookup-wiring.ts", "apps/api/src/expert-registry-cli.ts", "apps/api/src/expert-registry-io.ts", "apps/api/src/expert-registry-main.ts", "apps/api/src/expert-registry-wiring.ts", "apps/api/src/expert-verification.ts",
+  "apps/api/src/release-cli.ts", "apps/api/src/release-main.ts", "apps/api/src/release-signals.ts", "apps/api/src/release-view.ts", "apps/api/src/slo-extended-source.ts", "apps/api/src/slo-source.ts",
+  // WP-E3SWEEP: enkeltfiler i blandede mapper (se constitution.ts)
+  "apps/api/src/connector-freeze.ts", "apps/api/src/evolution-source.ts", "apps/api/src/finance-actions.ts", "apps/api/src/finance-owner-wiring.ts", "apps/api/src/identity-profile-routes.ts",
+  "apps/api/src/knowledge-gap-routes.ts", "apps/api/src/situation-signal-routes.ts", "apps/api/src/telephony-wiring.ts", "apps/api/src/tool-ledger-routes.ts", "apps/api/src/vision-routes.ts",
+  "modules/executive/src/service.ts", "modules/executive/src/slo/definitions.ts", "modules/executive/src/slo/evaluate.ts", "modules/executive/src/slo/extended.ts", "modules/executive/src/slo/index.ts", "modules/executive/src/slo/report.ts",
+  "modules/executive/src/self-model/render.ts",
+  "modules/expertise/src/caveats.ts", "modules/expertise/src/export-filter.ts", "modules/expertise/src/freshness.ts", "modules/expertise/src/injection-review.ts", "modules/expertise/src/injection-scanner.ts",
+  "modules/expertise/src/recall.ts", "modules/expertise/src/router.ts", "modules/expertise/src/verification.ts",
+  "modules/finance/src/owner-scope.ts", "modules/finance/src/spend-cap.ts", "modules/finance/src/wallester-amount.ts",
+  // Kallstedene som henter hos leverandørene utenom verktøyporten og spør eierens frys (finans-sveipene og avstemmingen).
+  "modules/finance/src/neonomics-sweep.ts", "modules/finance/src/reconciliation.ts", "modules/finance/src/reconciliation-sweep.ts", "modules/finance/src/stripe-sweep.ts", "modules/finance/src/vipps-sweep.ts", "modules/finance/src/wallester-sweep.ts",
+  "modules/business/src/references.ts", "modules/consent/src/merge-group.ts",
+  "modules/incidents/src/cloud-execution.ts", "modules/situations/src/domain-name.ts", "modules/tasks/src/task-service.ts",
+  "modules/core/src/db/database-registration.ts", "modules/core/src/services/erasure-fence.ts",
+  "modules/tool-gateway/src/auth-step.ts", "modules/tool-gateway/src/crm-merge-tools.ts", "modules/tool-gateway/src/daily-brief.ts", "modules/tool-gateway/src/expert-transport.ts", "modules/tool-gateway/src/freeze-coverage.ts",
+  "modules/tool-gateway/src/memory-transport.ts", "modules/tool-gateway/src/nested-outcome.ts", "modules/tool-gateway/src/owner-stop.ts", "modules/tool-gateway/src/pasted-content.ts",
+  "packages/contracts/src/change-freeze.ts", "packages/contracts/src/evolution-radar.ts",
+  "ops/acceptance/finetune-admission-cli.mjs", "ops/acceptance/finetune-admission.d.mts", "ops/acceptance/finetune-admission.mjs",
+  // WP-E3SWEEP: definisjonsfiler (klasse C/D og eierkrav), connector-katalogen, koblingsvaktene og støttefilene deres (se constitution.ts)
+  "apps/api/src/run-rate.ts", "modules/governance/src/index.ts", "modules/governance/src/transport.ts", "modules/growth/src/experiments/experiment-tools.ts", "modules/growth/src/experiments/index.ts",
+  "modules/situations/src/signals-transport.ts", "modules/tool-gateway/src/mcp-zapier-transport.ts",
+  "modules/connector-sdk/src/derive.ts", "modules/connector-sdk/src/index.ts", "modules/connector-sdk/src/production-definitions.ts",
+  "apps/api/test/secfix29-read-egress-guard.test.ts", "apps/api/test/secfix32-delegation-and-wiring.test.ts", "apps/api/test/secfix32-idempotent-claims.test.ts",
+  "apps/api/test/wpautonomy1-wiring.test.ts", "apps/api/test/wpev4-eval-wiring.test.ts", "apps/api/test/wpex0b-expert-registry-wiring.test.ts", "apps/api/test/wpex1-expert-lookup-wiring.test.ts",
+  "apps/api/test/wpjx6a-identity-authority.test.ts", "apps/api/test/wpjx6a-owner-stop-parity.test.ts", "apps/api/test/wpjx7a-knowledge-gap-wiring.test.ts", "apps/api/test/wpsecfix35-freeze-coverage.test.ts",
+  "apps/api/test/support/class-c-universe.ts", "apps/api/test/support/wpt1-production-definitions.ts",
+  // WP-E3SWEEP: modellrådgiveren, samtykke, tilbakeholdt finans, nettlesergateway, redigering, signaturkontroll, godkjenningssignering, akseptanseport, vakter og hjelpere, lag-likhet og navneregler (se constitution.ts)
+  "modules/model-gateway/src/routing-advisor.ts", "modules/consent/src/enforcement-service.ts",
+  "apps/api/src/control-center/ai.ts", "apps/api/src/control-center/operations.ts", "apps/api/src/control-center/security.ts",
+  "apps/browser-gateway/src/browser-engine.ts", "apps/browser-gateway/src/server.ts", "modules/incidents/src/redact.ts", "modules/support/src/transport.ts", "modules/business/src/product-usage-sources.ts",
+  "apps/mobile/Sources/JarvisKit/JarvisClient.swift", "apps/mobile/Sources/JarvisWatch/WatchApp.swift", "apps/mobile/Sources/JarvisiOS/JarvisApp.swift",
+  "ops/acceptance/nas-ua0-gate.sh",
+  "apps/api/test/secfix4-worker-register-guard.test.ts", "apps/api/test/wpsecfix20-confirmation-approval.test.ts", "apps/api/test/secfix6-route-auth-register.test.ts", "apps/api/test/wps1-stepup-gate-wiring.test.ts",
+  "apps/api/test/wpg2-apple-dav-routes.test.ts", "apps/api/test/wpg4-signals-wiring.test.ts", "apps/api/test/wpe3sweep-manifest-invariants-wiring.test.ts", "modules/tasks/test/secfix4-drain-gate.test.ts",
+  "apps/api/test/support/stepup-gate-ast.ts", "apps/api/test/support/grant-client.ts", "apps/api/test/support/h0-db.ts", "apps/api/test/support/scripted-pool.ts",
+  "modules/core/test/support/wpmc3-fix1-db.ts", "modules/tool-gateway/test/support/fake-dav-server.ts",
+  "modules/core/test/support/sink-guard.ts", "modules/tool-gateway/test/support/drive-url-guard.ts",
+  "name-rule/frozen.ts", "name-rule/sample.guard.test.ts",
+  // Kjede 13 (WP-WIRE1a og WP-CI1b): erfaringsrettelser, finansholdback og policy-journal, minne-eksporten (JSON og inert Markdown) og vaktene for journalens ledning (se constitution.ts)
+  "apps/api/src/experience-correction.ts", "apps/api/src/control-center/authority.ts", "apps/api/src/control-center/policy-journal.ts", "modules/memory/src/export-json.ts", "modules/memory/src/export-markdown.ts",
+  "apps/api/test/wpwire1a-policy-journal-model-flight.test.ts", "apps/api/test/wpwire1a-policy-journal.test.ts"
 ]);
 
 /** MÅ være identisk med `REQUIRED_PROTECTED_DIRECTORY_PROBES` i constitution.ts (testet): katalogene SELV. */
@@ -307,7 +357,10 @@ export const REQUIRED_PROTECTED_DIRECTORY_PROBES = Object.freeze([
   "config/security", "config/ci", "ops/ci", "ops/evolution", "config/continuity",
   "modules/core/src/connections", "modules/core/src/vault-v2", "modules/core/src/security-events", "modules/core/src/isolation", "modules/core/src/org-runtime",
   "modules/outcome-ledger", "modules/capability-registry", "modules/core/src/audit-chain", "modules/erasure/src", "packages/contracts/src/program", "modules/growth/src/write",
-  "modules/core/src/ai-egress"
+  "modules/core/src/ai-egress",
+  // WP-E3SWEEP: flere kataloger der hele treet er håndheving
+  "modules/expert-registry", "modules/eval-lab", "modules/evolution-radar", "ops/supply", "modules/telephony", "modules/empire-runtime", "modules/learning", "modules/knowledge-gap",
+  "config/system", "modules/connector-sdk/src/manifests", "ops/nas"
 ]);
 
 /** MÅ være identisk med `ZERO_REVIEW_ALLOWLIST` i policy.ts: den ENESTE veien til E1. Manifestets `e1_allowlist` må være en delmengde, og ingen av dem kan være beskyttet. */

@@ -9,9 +9,10 @@ import { SYNTHETIC_RULES, syntheticWaiver } from "../support/synthetic.ts";
  * WP-CRIT1 AC6: hver deklarert hendelsestype har produsent OG konsument i kjørende kode, ellers en waiver per side i `config/system/event-waivers.json`.
  * Hvert regelbrudd har et rødbevis mot et SYNTETISK repo i minnet, så rødbevisene avhenger verken av dagens rader, av datoen eller av hvilke typer som har en skriver i dag.
  */
+// WP-CI1b: `CorrectionReceived` har fått en produsent i drift (eierrettelsen), så produsent-unntaket er borte: 49 -> 48.
 const PINNED = {
-  waivedSides: 49,
-  digest: "c51b0e59234b299277259bcb4db70aa4a1599ef99f17ef6cf985bab3efba7412"
+  waivedSides: 48,
+  digest: "66e1f850daf8381ecc8a7e14dd282e3b3d8017475b004cbfc6290064ab0a992f"
 };
 
 const register = readConfig<EventRegister>("event-waivers.json");

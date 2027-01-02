@@ -783,7 +783,7 @@ export class ExecutiveService {
   }
 
   /** WP-H0: oversikt over de ti kontrollsentrene (registrerte bygges, øvrige listes som ikke koblet inn). RENT lesende. */
-  async getControlCenterOverview(identity: IdentityContext, options: { withhold?: readonly ControlCenterId[]; restrictFinance?: boolean } = {}): Promise<ControlCenterOverview> {
+  async getControlCenterOverview(identity: IdentityContext, options: { withhold?: readonly ControlCenterId[]; restrictFinance?: boolean; ownerHttpResponse?: boolean } = {}): Promise<ControlCenterOverview> {
     const registry = this.options.controlCenters;
     if (registry) return registry.overview(identity, options);
     return composeControlCenterOverview([], new Date());

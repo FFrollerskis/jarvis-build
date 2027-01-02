@@ -125,7 +125,6 @@ async function main(): Promise<void> {
     const ownerPersonId = owner.owner_person_id;
     const killSwitch = new KillSwitch();
     const deviceRegistry = new PgDeviceRegistry(pool, tenantId);
-    await deviceRegistry.refresh().catch(() => undefined);
     const policy = new PolicyGateway({
       devices: deviceRegistry, nonces: new PgApprovalStore(pool), killSwitch,
       authority: { owner_person_id: ownerPersonId, owner_tenants: [tenantId] }

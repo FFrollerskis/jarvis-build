@@ -55,24 +55,33 @@ const d4 = {
   rules: S4.rules - S3.rules, exact: S4.rules - S3.rules - (S4.dirProbes - S3.dirProbes)
 };
 const d5 = { patterns: S5.patterns - S4.patterns, probes: S5.probes - S4.probes, rules: S5.rules - S4.rules };
-/** WP-E3PP-tillegget: differansen mot fix-runde 5 (manifestreglene deles opp etter form). */
-const added = rules.slice(S5.rules);
-const dE = {
-  patterns: n.patterns - S5.patterns, roots: n.roots - S5.roots, regex: n.patterns - S5.patterns - (n.roots - S5.roots),
-  probes: n.probes - S5.probes, dirs: n.dirProbes - S5.dirProbes, rules: n.rules - S5.rules,
-  exact: added.filter((r) => r.kind === "exact").length,
-  dirPrefix: added.filter((r) => r.kind === "prefix" && r.value.endsWith("/")).length,
-  familyPrefix: added.filter((r) => r.kind === "prefix" && !r.value.endsWith("/")).length,
-  basename: added.filter((r) => r.kind === "basename").length
+const SE = STAGES.e3pp;
+/** Tillegg mellom to stadier (manifestreglene deles opp etter form). */
+type Stage = Readonly<Record<"probes" | "dirProbes" | "roots" | "patterns" | "rules", number>>;
+const delta = (from: Stage, to: Stage) => {
+  const added = rules.slice(from.rules, to.rules);
+  return {
+    patterns: to.patterns - from.patterns, roots: to.roots - from.roots, regex: to.patterns - from.patterns - (to.roots - from.roots),
+    probes: to.probes - from.probes, dirs: to.dirProbes - from.dirProbes, rules: to.rules - from.rules,
+    exact: added.filter((r) => r.kind === "exact").length,
+    dirPrefix: added.filter((r) => r.kind === "prefix" && r.value.endsWith("/")).length,
+    familyPrefix: added.filter((r) => r.kind === "prefix" && !r.value.endsWith("/")).length,
+    basename: added.filter((r) => r.kind === "basename").length,
+    suffix: added.filter((r) => r.kind === "suffix").length
+  };
 };
+/** WP-E3PP-tillegget: differansen mot fix-runde 5. */
+const dE = delta(S5, SE);
+/** WP-E3SWEEP-tillegget: dagens tall mot WP-E3PP-tippen. */
+const dS = delta(SE, { probes: n.probes, dirProbes: n.dirProbes, roots: n.roots, patterns: n.patterns, rules: n.rules });
 
 /** Fragmentene i `WPEV0_AUTHORITY_HARDENING.md`: eksakte tekstbiter (tallene er satt inn fra koden). */
 const HARDENING_FRAGMENTS: readonly string[] = [
-  // K2-raden: de endelige tallene (WP-E3PP) med stadietallene
-  `**${n.patterns} hardkodede forbudte mønstre** (\`FORBIDDEN_PATH_PATTERNS\`: ${n.regex} regex-oppføringer + ${n.roots} rot-forankrede kataloger + ${n.names} kataloger på alle nivåer; ${S3.patterns} etter fix3, ${S4.patterns} etter fix4 (§1d), ${S5.patterns} etter fix5 (§1e), de ${dE.patterns} siste fra WP-E3PP (§1f); alle uavhengige av store/små bokstaver; mot base 15)`,
-  `**${n.probes} fil-sonder** (\`REQUIRED_PROTECTED_PROBES\`; ${S3.probes} etter fix3, ${S4.probes} etter fix4, ${S5.probes} etter fix5)`,
-  `**${n.dirProbes} katalog-sonder** (\`REQUIRED_PROTECTED_DIRECTORY_PROBES\`: katalogen SELV, uten skråstrek; ${S3.dirProbes} etter fix3, ${S5.dirProbes} etter fix4 og fix5)`,
-  `**${n.rules} manifest-regler** (${S3.rules} etter fix3, ${S4.rules} etter fix4, ${S5.rules} etter fix5) og ${n.e3Actions} påkrevde E3-handlinger, hvorav ${n.withPaths} har sti-dekning`,
+  // K2-raden: de endelige tallene (WP-E3SWEEP) med stadietallene
+  `**${n.patterns} hardkodede forbudte mønstre** (\`FORBIDDEN_PATH_PATTERNS\`: ${n.regex} regex-oppføringer + ${n.roots} rot-forankrede kataloger + ${n.names} kataloger på alle nivåer; ${S3.patterns} etter fix3, ${S4.patterns} etter fix4 (§1d), ${S5.patterns} etter fix5 (§1e), ${SE.patterns} etter WP-E3PP (§1f), de ${dS.patterns} siste fra WP-E3SWEEP (§1g); alle uavhengige av store/små bokstaver; mot base 15)`,
+  `**${n.probes} fil-sonder** (\`REQUIRED_PROTECTED_PROBES\`; ${S3.probes} etter fix3, ${S4.probes} etter fix4, ${S5.probes} etter fix5, ${SE.probes} etter WP-E3PP)`,
+  `**${n.dirProbes} katalog-sonder** (\`REQUIRED_PROTECTED_DIRECTORY_PROBES\`: katalogen SELV, uten skråstrek; ${S3.dirProbes} etter fix3, ${S5.dirProbes} etter fix4 og fix5, ${SE.dirProbes} etter WP-E3PP)`,
+  `**${n.rules} manifest-regler** (${S3.rules} etter fix3, ${S4.rules} etter fix4, ${S5.rules} etter fix5, ${SE.rules} etter WP-E3PP) og ${n.e3Actions} påkrevde E3-handlinger, hvorav ${n.withPaths} har sti-dekning`,
   `**E3-handlinger uten håndhevingsfil (DEFERRED):** ${n.withPaths} av ${n.e3Actions} har sti-dekning`,
   // §1b (fix-runde 2): historiske tillegg (2 mønstre, 4 sonder, 4 manifestregler for gate-konfig-søsknene): festet som tekst
   "(alle nivåer; 2 mønstre, 4 sonder, 4 manifestregler)",
@@ -92,19 +101,26 @@ const HARDENING_FRAGMENTS: readonly string[] = [
   `Katalog-sondene er uendret (${S5.dirProbes}).`,
   `De ${S4.probes}/${S4.dirProbes}/${S4.patterns}/${S4.rules} fra fix1-fix4 står uendret FØRST`,
   `Det er fortsatt ${n.withPaths} av ${n.e3Actions} handlinger med sti-dekning.`,
-  // §1f (WP-E3PP)
-  `**${dE.regex} nye forankrede regex-mønstre og ${dE.roots} nye rot-forankrede kataloger** SIST i \`policy.ts\` (${S5.patterns} -> ${n.patterns})`,
-  `**${dE.probes} nye fil-sonder** SIST i \`constitution.ts\` (${S5.probes} -> ${n.probes}) og **${dE.dirs} nye katalog-sonder** (${S5.dirProbes} -> ${n.dirProbes})`,
-  `**${dE.rules} regler** SIST i manifestet (${S5.rules} -> ${n.rules}): ${dE.dirPrefix} katalog-\`prefix\`-regler, ${dE.familyPrefix} familie-\`prefix\`-regler, ${dE.exact} \`exact\`-regler og ${dE.basename} \`basename\`-regel`,
+  // §1f (WP-E3PP): tallene fram til WP-E3PP-tippen (historiske)
+  `**${dE.regex} nye forankrede regex-mønstre og ${dE.roots} nye rot-forankrede kataloger** SIST i \`policy.ts\` (${S5.patterns} -> ${SE.patterns})`,
+  `**${dE.probes} nye fil-sonder** SIST i \`constitution.ts\` (${S5.probes} -> ${SE.probes}) og **${dE.dirs} nye katalog-sonder** (${S5.dirProbes} -> ${SE.dirProbes})`,
+  `**${dE.rules} regler** SIST i manifestet (${S5.rules} -> ${SE.rules}): ${dE.dirPrefix} katalog-\`prefix\`-regler, ${dE.familyPrefix} familie-\`prefix\`-regler, ${dE.exact} \`exact\`-regler og ${dE.basename} \`basename\`-regel`,
   `regenerert med generatoren (${dE.rules} nye linjer)`,
-  `er hevet ${OLD_CAP} -> ${n.cap} (${n.cap - n.rules} ledige)`,
-  `De ${S5.probes}/${S5.dirProbes}/${S5.patterns}/${S5.rules} fra fix1-fix5 står uendret FØRST`
+  `er hevet ${OLD_CAP} -> ${n.cap} (den gangen ${n.cap - SE.rules} ledige)`,
+  `De ${S5.probes}/${S5.dirProbes}/${S5.patterns}/${S5.rules} fra fix1-fix5 står uendret FØRST`,
+  // §1g (WP-E3SWEEP)
+  `**${dS.regex} nye forankrede regex-mønstre og ${dS.roots} nye rot-forankrede kataloger** SIST i \`policy.ts\` (${SE.patterns} -> ${n.patterns})`,
+  `**${dS.probes} nye fil-sonder** SIST i \`constitution.ts\` (${SE.probes} -> ${n.probes}) og **${dS.dirs} nye katalog-sonder** (${SE.dirProbes} -> ${n.dirProbes})`,
+  `**${dS.rules} regler** SIST i manifestet (${SE.rules} -> ${n.rules}): ${dS.dirPrefix} katalog-\`prefix\`-regler, ${dS.familyPrefix} familie-\`prefix\`-regler, ${dS.exact} \`exact\`-regler, ${dS.basename} \`basename\`-regel og ${dS.suffix} \`suffix\`-regel`,
+  `(${n.cap - n.rules} ledige under taket på ${n.cap})`,
+  `regenerert med generatoren (${dS.rules} nye linjer)`,
+  `De ${SE.probes}/${SE.dirProbes}/${SE.patterns}/${SE.rules} fra fix1-WP-E3PP står uendret FØRST`
 ];
 
 /** Fragmentene i `EV0_CONSTITUTION_SIGNING.md` (eieren leser dette FØR signering). */
 const SIGNING_FRAGMENTS: readonly string[] = [
   `Manifestet dekker ${n.probes} fil-sonder og ${n.dirProbes} katalog-sonder (${n.rules} regler;`,
-  `har ${n.rules} linjer, en per manifestregel; ${n.rules - S3.rules} av dem er nye etter at EV0 ble merget (${d4.rules} fra fix-runde 4, ${d5.rules} fra fix-runde 5 og ${dE.rules} fra WP-E3PP, WP-SECFIX25 og WP-SECFIX29)`
+  `har ${n.rules} linjer, en per manifestregel; ${n.rules - S3.rules} av dem er nye etter at EV0 ble merget (${d4.rules} fra fix-runde 4, ${d5.rules} fra fix-runde 5, ${dE.rules} fra WP-E3PP, WP-SECFIX25 og WP-SECFIX29 og ${dS.rules} fra WP-E3SWEEP)`
 ];
 
 /**
@@ -141,11 +157,11 @@ function problems(text: string, fragments: readonly string[]): string[] {
 }
 
 describe("A: tallene dokumentene omtaler er lest fra koden og stadietallene er festet", () => {
-  it("A1: de endelige tallene (versjon 1): 571 fil-sonder, 40 katalog-sonder, 141 mønstre (101 regex + 37 rot-forankrede kataloger + 3 på alle nivåer), 496 manifestregler (304 under skjemaets tak på 800), 13 E3-handlinger hvorav 8 med sti-dekning", () => {
-    expect(n).toEqual({ probes: 571, dirProbes: 40, patterns: 141, roots: 37, names: 3, regex: 101, rules: 496, e3Actions: 13, withPaths: 8, cap: 800 });
+  it("A1: de endelige tallene (versjon 1): 724 fil-sonder, 51 katalog-sonder, 182 mønstre (131 regex + 48 rot-forankrede kataloger + 3 på alle nivåer), 629 manifestregler (171 under skjemaets tak på 800), 13 E3-handlinger hvorav 8 med sti-dekning", () => {
+    expect(n).toEqual({ probes: 724, dirProbes: 51, patterns: 182, roots: 48, names: 3, regex: 131, rules: 629, e3Actions: 13, withPaths: 8, cap: 800 });
   });
 
-  it("A2: stadietallene (fix3, fix4 og fix5) er de festede prefiksene: lengdene i dokumentene er sha256-festede prefikser av listene i koden", () => {
+  it("A2: stadietallene (fix3, fix4, fix5 og WP-E3PP) er de festede prefiksene: lengdene i dokumentene er sha256-festede prefikser av listene i koden", () => {
     expect(sha(REQUIRED_PROTECTED_PROBES.slice(0, S3.probes))).toBe(PINS.probes127);
     expect(sha(REQUIRED_PROTECTED_PROBES.slice(0, S4.probes))).toBe(PINS.probes162);
     expect(sha(REQUIRED_PROTECTED_DIRECTORY_PROBES.slice(0, S3.dirProbes))).toBe(PINS.dirProbes19);
@@ -161,10 +177,17 @@ describe("A: tallene dokumentene omtaler er lest fra koden og stadietallene er f
     expect(sha([...PROTECTED_DIRECTORY_ROOTS].slice(0, S5.roots))).toBe(PINS.roots20);
     expect(sha(FORBIDDEN_PATH_PATTERNS.map(String).slice(0, S5.patterns))).toBe(PINS.patterns67);
     expect(sha(rules.slice(0, S5.rules))).toBe(PINS.rules142);
+    expect(sha(REQUIRED_PROTECTED_PROBES.slice(0, SE.probes))).toBe(PINS.probes571);
+    expect(sha(REQUIRED_PROTECTED_DIRECTORY_PROBES.slice(0, SE.dirProbes))).toBe(PINS.dirProbes40);
+    expect(sha([...PROTECTED_DIRECTORY_ROOTS].slice(0, SE.roots))).toBe(PINS.roots37);
+    expect(sha(FORBIDDEN_PATH_PATTERNS.map(String).slice(0, SE.patterns))).toBe(PINS.patterns141);
+    expect(sha(rules.slice(0, SE.rules))).toBe(PINS.rules496);
     // differansene dokumentene bruker: fix4 = 8 regex + 4 kataloger (12 mønstre), 35 sonder (31 navngitte + 4 representative), 4 katalogsonder, 35 regler (31 exact + 4 prefix); fix5 = 2 mønstre, 5 sonder, 5 regler; WP-E3PP (med WP-MC13b sine revisjonskjedefiler, begge kompletthetsgjennomgangenes filer og håndhevingsfilene fra WP-MC6b og WP-MC9, og sporet for skrivinger (WP-SECFIX25) og porten for utgående oppslag (WP-SECFIX29)) = 57 regex + 17 kataloger (74 mønstre), 404 sonder, 17 katalogsonder, 354 regler
     expect(d4).toEqual({ patterns: 12, roots: 4, regex: 8, probes: 35, dirs: 4, named: 31, rules: 35, exact: 31 });
     expect(d5).toEqual({ patterns: 2, probes: 5, rules: 5 });
-    expect(dE).toEqual({ patterns: 74, roots: 17, regex: 57, probes: 404, dirs: 17, rules: 354, exact: 312, dirPrefix: 18, familyPrefix: 23, basename: 1 });
+    expect(dE).toEqual({ patterns: 74, roots: 17, regex: 57, probes: 404, dirs: 17, rules: 354, exact: 312, dirPrefix: 18, familyPrefix: 23, basename: 1, suffix: 0 });
+    // WP-E3SWEEP (med kjede 13) = 30 regex + 11 kataloger (41 mønstre), 153 sonder, 11 katalogsonder, 133 regler
+    expect(dS).toEqual({ patterns: 41, roots: 11, regex: 30, probes: 153, dirs: 11, rules: 133, exact: 113, dirPrefix: 11, familyPrefix: 7, basename: 1, suffix: 1 });
   });
 
   it("A3: CODEOWNERS-utkastet har én linje pr. manifestregel (alle mønstrene er unike), og eksemplene i signeringsrunbooken er ekte linjer i utkastet", () => {
@@ -193,7 +216,7 @@ describe("B: begge runbooks sier nøyaktig det koden sier (F-3)", () => {
     expect(problems(read(SIGNING), SIGNING_FRAGMENTS)).toEqual([]);
   });
 
-  it("B3: ingen av de to runbookene beholder gamle sluttall (162/167 fil-sonder, 137/142 regler, 65/67 mønstre som «endelige»)", () => {
+  it("B3: ingen av de to runbookene beholder gamle sluttall (162/167/684 fil-sonder, 137/142/591 regler, 65/67 mønstre som «endelige»)", () => {
     for (const doc of [read(HARDENING), read(SIGNING)]) {
       expect(doc).not.toMatch(/\b162 fil-sonder\b/);
       expect(doc).not.toMatch(/\(137 regler/);
@@ -203,6 +226,8 @@ describe("B: begge runbooks sier nøyaktig det koden sier (F-3)", () => {
       expect(doc).not.toMatch(/\(142 regler/);
       expect(doc).not.toMatch(/\*\*67 hardkodede/);
       expect(doc).not.toMatch(/\*\*142 manifest-regler/);
+      expect(doc).not.toMatch(/\*\*684 fil-sonder\*\*|Manifestet dekker 684 /);
+      expect(doc).not.toMatch(/\(591 regler|\*\*591 manifest-regler/);
     }
   });
 });

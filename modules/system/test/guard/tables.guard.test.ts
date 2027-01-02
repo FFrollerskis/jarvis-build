@@ -11,9 +11,11 @@ import { SYNTHETIC_RULES, syntheticWaiver } from "../support/synthetic.ts";
  */
 const PINNED = {
   // WP-JX6a: context_observations leses nå (selvdiagnosens tilstedeværelse, bak JARVIS_PRESENCE): 41 -> 40.
-  // WP-MCE2: de tre empire-tabellene har skriver og leser først når del c kobler tjenesten: 40 -> 46.
-  waivedSides: 46,
-  digest: "cdd16675b84c2c88dc35a448612b4190ef406656c92892d97a71a9466642c28b"
+  // WP-WIRE1a: policy_decisions leses nå av Autoritet-senteret (bak JARVIS_CONTROL_POLICY_JOURNAL): 40 -> 39.
+  // WP-CI1b: utboksfilen er nå nådd fra kjørende kode, så de to `event_consumer_cursors`-unntakene er foreldet: 39 -> 37. Vakten er filgranulær: markørfunksjonene har fortsatt ingen kaller i drift.
+  // WP-MCE2: de tre empire-tabellene har skriver og leser først når del c kobler tjenesten: 37 -> 43.
+  waivedSides: 43,
+  digest: "2a64af3a979369251e0f0faaebf5dda4711ed09e7a0fa7668d3910160050bb10"
 };
 
 const register = readConfig<TableRegister>("tables.json");

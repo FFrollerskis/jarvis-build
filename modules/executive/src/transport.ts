@@ -12,6 +12,12 @@ import { EVOLUTION_DECISIONS, isEvolutionDecision, summarizeEvolutionDecisionNo 
 import { bearsPersonalContext } from "./self-model/render.ts";
 
 /**
+ * WP-WIRE1a: går svaret KUN til eierens signerte HTTP-rute? NEKT SOM STANDARD: krever at kallet selv sier `resultAudience: "owner_http"` (satt kun av de to rutene) OG at ingen modell betjener det. Bare da bygger registeret seksjoner
+ * en modell aldri skal få (policy-journalen) - uavhengig av begrenset-vakten og av om modellen er lokal eller i sky.
+ */
+const ownerHttpOnly = (context: ToolInvocationContext | undefined): boolean => context?.resultAudience === "owner_http" && context.servingModel === undefined;
+
+/**
  * UA-11 Executive Mode (P0, D-162): eierens SAMLEDE kontrollflate, eksponert
  * som et vanlig ToolGateway-verktøy (`tool_id: "executive"`) - SAMME mønster
  * som `SituationsTransport` (D-160). IDENTITET KOMMER UTELUKKENDE FRA
@@ -44,7 +50,8 @@ export class ExecutiveTransport implements ToolTransport {
    * Gjennomgang M2: ber en SKYmodell om et senter som ikke skal til sky (`CLOUD_WITHHELD_CENTERS`, finans: D-378), bygges det ikke engang - svaret er en kort «holdt tilbake»-merknad. Lokale modeller og siden (ingen modell
    * i løkka) får hele rapporten. Håndhevingen skjer HER, ved utførelse, uavhengig av hvilke verktøy utvalget valgte for turen.
    */
-  private async centerResponse(identity: Parameters<ExecutiveService["getControlCenterReport"]>[0], center: string, servingModel: ToolInvocationContext["servingModel"]): Promise<{ data: JsonValue }> {
+  private async centerResponse(identity: Parameters<ExecutiveService["getControlCenterReport"]>[0], center: string, context: ToolInvocationContext | undefined): Promise<{ data: JsonValue }> {
+    const servingModel = context?.servingModel;
     // WP-N1b (K2): med begrenset-vakten på (sentral lesning) holdes i tillegg Autoritet, Integrasjoner og AI tilbake HELT fra sky/ukjent (`GUARDED_CLOUD_WITHHELD_CENTERS`); den sentrale avgjørelsen kan bare STRAMME inn (`cloud` er sky om en av dem sier det).
     const guarded = withholdFinanceFromCurrentModel();
     const cloud = this.service.isCloudServed(servingModel) || guarded;
@@ -52,7 +59,7 @@ export class ExecutiveTransport implements ToolTransport {
       return { data: withheldCenterData(center as ControlCenterId, CONTROL_CENTER_TITLES_NO[center as ControlCenterId]) as unknown as JsonValue };
     }
     // M2 (H2): for en SKYmodell bygges de øvrige sentrene uten finansavledet tilstand (`restrictFinance`, f.eks. finans-nødbryteren i Sikkerhet og finansjobbene i Drift); lokal modell og siden får alt.
-    const result = await this.service.getControlCenterReport(identity, center, cloud ? { restrictFinance: true } : {});
+    const result = await this.service.getControlCenterReport(identity, center, { ...(cloud ? { restrictFinance: true } : {}), ...(ownerHttpOnly(context) ? { ownerHttpResponse: true } : {}) });
     if (result === null) {
       return { data: { found: false, center, summary_no: "Dette kontrollsenteret er ikke koblet inn ennå, så ingenting kan vurderes." } as unknown as JsonValue };
     }
@@ -184,11 +191,11 @@ export class ExecutiveTransport implements ToolTransport {
           const guarded = withholdFinanceFromCurrentModel();
           const overview = await this.service.getControlCenterOverview(identity, this.service.isCloudServed(context?.servingModel) || guarded
             ? { withhold: guarded ? [...CLOUD_WITHHELD_CENTERS, ...GUARDED_CLOUD_WITHHELD_CENTERS] : CLOUD_WITHHELD_CENTERS, restrictFinance: true }
-            : {});
+            : ownerHttpOnly(context) ? { ownerHttpResponse: true } : {});
           const { summary_no, ...rest } = overview;
           return { data: { summary_no, ...rest, ...(guarded ? financeWithheldMarker() : {}) } as unknown as JsonValue }; // `summary_no` først (se under)
         }
-        return this.centerResponse(identity, String(center), context?.servingModel);
+        return this.centerResponse(identity, String(center), context);
       }
       case "get_finance_center":
       case "get_memory_center":
@@ -200,7 +207,7 @@ export class ExecutiveTransport implements ToolTransport {
       case "get_evolution_center": {
         // WP-H1/H2: samme respons og samme register som `get_control_center {center}` - kun et smalere verktøynavn for chatten (egen port: eier + signert økt, fail-closed).
         const center = controlCenterForReadAction(action) as ControlCenterId;
-        return this.centerResponse(identity, center, context?.servingModel);
+        return this.centerResponse(identity, center, context);
       }
       case "run_golden_suite": {
         // WP-H2: golden-suite-knappen. Lesende og deterministisk (ingen modell, ingen database, ingen skriving); eier + signert enhetsøkt håndheves FØR dette kalles (`parameterAuthorizer`).

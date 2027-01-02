@@ -81,7 +81,7 @@ feiler hvis et nytt sted dukker opp eller et `saveAssistant`-kall ikke gir mark�
 | `ContextBuilder.build`, `MessageStore.history` | KUN lesing | - | leser `restricted` |
 
 **Hvem leser historikken (alle tre håndterer merket):** `ConversationEngine.handleScanned` → `resolveTurnRouting` (klassifisering, løft, skyvariant), `delegationCloudDecision` (samme beregning for bakgrunnsjobber), og `recentTurnsBefore`
-(siste turer som DATA til minneuttrekket, D-386: merkede rader utelates med vakten på). `memory/src/export.ts` (eierens egen eksport) og `value-source.ts` (kun telling) berøres ikke.
+(siste turer som DATA til minneuttrekket, D-386: merkede rader utelates med vakten på). `memory/src/export-json.ts` (eierens egen eksport; leser ikke meldinger) og `value-source.ts` (kun telling) berøres ikke.
 
 ## Hva «låst tur» betyr, og hva som merkes
 En tur er låst når det som FAKTISK sendes i første forsøk har sensitivitet `SECRET_RESTRICTED`: `tool_selection:SECRET_RESTRICTED` (D-381), `text:finance`/`text:health`/`text:secret`, `memory_space:health`, `memory_sensitivity:special`, eller

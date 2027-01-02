@@ -189,6 +189,8 @@ export const PROBES: Readonly<Record<string, Probe>> = {
   ),
   // WP-CI1a: erfaringsregisteret (flagget er PÅ kun i testprofilen full). Kun den suverene eieren slipper inn, og ledgeren er eierens: sondene bruker offerets erfarings-id når det har en.
   "/owner/experience-ledger": grant(read({ action: "list" }), read({ action: "stats" }), b((v) => ({ action: "get", experience_id: experienceOf(v) }))),
+  // WP-CI1b: rettelsen skriver en hendelse i eierens tenant; kun den suverene eieren (med step-up) slipper inn.
+  "/owner/experience-ledger/correct": grant(b((v) => ({ experience_id: experienceOf(v), confirm: true }), { write: true, global: true })),
   "/owner/experience-ledger/forget": grant(b((v) => ({ experience_id: experienceOf(v), confirm: true }), { write: true, global: true })),
   "/owner/identity-links": grant(b((v) => ({ action: "list", target_person: v.personId })), b((v) => ({ action: "preview", target_person: v.personId, subject: "sys-kryss-subject" }))),
   // WP-JX6a: eierens identitetsprofil (flagget er PÅ kun i testprofilen full). Kun den suverene eieren slipper inn; lagring og tilbakerulling er eierens alene og skal nektes alle andre.

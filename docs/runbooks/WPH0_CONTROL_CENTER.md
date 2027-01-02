@@ -13,7 +13,7 @@ Hver seksjon viser **kilde** (tabell/komponent) og **når den ble målt**; «Hvo
 | Senter | Viser | Knapper |
 |---|---|---|
 | Integrasjoner | alle 57 oppføringer i connector-registeret: konfigurert, auth-helse, scopes (de handlingene DEKLARERER - innvilgede scopes måles ikke), synk, API-versjon, vedlikeholdstid, siste feilkategori; pause/tilbakekall-status også for modellleverandører | test, pause/gjenoppta, tilbakekall/gjenopprett |
-| Autoritet | eier/delegert autoritet, enheter og grants, autonomi-bindinger, kill switch, finans-nødbryter, infra-modus, pauser, risikoklasser A-D (antall per klasse), policyer og grenser, åpne bekreftelser | kill switch av/på, finans-nødbryter, pause/gjenoppta domene, gjenoppta frosset connector, gjenopprett credential, tilbakekall enhet |
+| Autoritet | eier/delegert autoritet, enheter og grants, autonomi-bindinger, kill switch, finans-nødbryter (ikke for en skymodell), infra-modus, pauser, risikoklasser A-D (antall per klasse), policyer og grenser, åpne bekreftelser; policy-journalen bak `JARVIS_CONTROL_POLICY_JOURNAL` (WPWIRE1A_DEAD_ENDS) | kill switch av/på, finans-nødbryter, pause/gjenoppta domene, gjenoppta frosset connector, gjenopprett credential, tilbakekall enhet |
 | AI | leverandører (helse, krets, kost), ruting (Gemma først, sensitive turer, D-431/D-449-rutene, dagstak), kost/prognose, evals, delegeringsoverhead, kjørende agenter | **pause/gjenoppta leverandør**, **tilbakekall/gjenopprett nøkkel**, **avbryt agent** |
 
 Ikke koblet inn ennå (står under «Ikke koblet inn», aldri som «i orden»): Finans, Minne, Agent, Drift, Verdi, Personvern, Sikkerhet.

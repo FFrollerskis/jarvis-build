@@ -25,6 +25,7 @@ const SERVER = read("apps/api/src/server.ts");
 const ROUTES = read("apps/api/src/memory-data-routes.ts");
 const SERVICE = read("apps/api/src/memory-data.ts");
 const EXPORTER = read("modules/memory/src/export-json.ts");
+const MARKDOWN = read("modules/memory/src/export-markdown.ts");
 const PLAN = read("modules/erasure/src/memory-data-plan.ts");
 const REGISTER = read("apps/api/src/control-center/register.ts");
 const FLAG = "JARVIS_CONTROL_CENTER_MEMORY_ERASURE";
@@ -64,11 +65,14 @@ describe("flagget: ett enkeltfunksjonsflagg, kun i api, kun lest i main.ts", () 
 
 describe("main.ts: tjenesten og koblingen bygges KUN under flagget, og AV er identisk med main", () => {
   it("`memoryData` er `undefined` uten flagget; tjenesten bygges med ekte ErasureService (samme policy og embedding som resten), og spres betinget til server og kontrollsentre", () => {
-    expect(MAIN).toMatch(/const memoryData = flagOn\(process\.env, CONTROL_FEATURE_FLAGS\.memoryErasure\)\s*\n\s*\? \{ service: new MemoryDataService\(\{ pool, exporter: new MemoryJsonExporter\(pool\), erasure: new ErasureService\(pool, policy, memoryEmbedding\) \}\) \}\s*\n\s*: undefined;/);
+    // WP-WIRE1a: Markdown-visningen gis ruten KUN under sitt eget flagg (eksakt «on»), i den samme byggingen - uten det er objektet som før.
+    expect(MAIN).toMatch(/const memoryData = flagOn\(process\.env, CONTROL_FEATURE_FLAGS\.memoryErasure\)\s*\n\s*\? \{ service: new MemoryDataService\(\{ pool, exporter: new MemoryJsonExporter\(pool\), erasure: new ErasureService\(pool, policy, memoryEmbedding\) \}\), \.\.\.\(flagOn\(process\.env, MEMORY_EXPORT_MARKDOWN_FLAG\) \? \{ renderMarkdown: renderMemoryExportMarkdown \} : \{\}\) \}\s*\n\s*: undefined;/);
     expect(MAIN.match(/\.\.\.\(memoryData \? \{ memoryData \} : \{\}\)/g)).toHaveLength(1);
     expect(MAIN.match(/\.\.\.\(memoryData \? \{ memoryDataRoute: true as const \} : \{\}\)/g)).toHaveLength(1);
     expect(MAIN.match(/\bmemoryData\b/g)?.length).toBe(4);
-    expect(MAIN).toContain('import { MemoryDataService } from "./memory-data.ts";');
+    expect(MAIN.match(/\bMEMORY_EXPORT_MARKDOWN_FLAG\b/g)?.length).toBe(2);
+    expect(MAIN.match(/\brenderMemoryExportMarkdown\b/g)?.length).toBe(2);
+    expect(MAIN).toContain('import { MEMORY_EXPORT_MARKDOWN_FLAG, MemoryDataService } from "./memory-data.ts";');
     expect(MAIN).toContain('import { ErasureService } from "@jarvis/erasure";');
   });
 
@@ -125,8 +129,8 @@ describe("ikke et modellverktøy, ingen fil, ingen utgående kall", () => {
     expect(toolDefinitionFiles).toEqual([]);
   });
 
-  it("eksportør, plan, tjeneste og rute skriver ingen fil, starter ingen prosess og kaller ikke ut på nettet - eksporten finnes kun i svaret", () => {
-    for (const [name, source] of [["export-json.ts", EXPORTER], ["memory-data-plan.ts", PLAN], ["memory-data.ts", SERVICE], ["memory-data-routes.ts", ROUTES]] as const) {
+  it("eksportør, visning, plan, tjeneste og rute skriver ingen fil, starter ingen prosess og kaller ikke ut på nettet - eksporten finnes kun i svaret", () => {
+    for (const [name, source] of [["export-json.ts", EXPORTER], ["export-markdown.ts", MARKDOWN], ["memory-data-plan.ts", PLAN], ["memory-data.ts", SERVICE], ["memory-data-routes.ts", ROUTES]] as const) {
       expect(source, name).not.toMatch(/node:fs|node:child_process|node:net|node:dgram|node:worker_threads|writeFile|createWriteStream|appendFile|process\.stdout\.write/);
       expect(source, name).not.toMatch(/\bfetch\(|XMLHttpRequest|https?\.request|new WebSocket/);
       expect(source, name).not.toMatch(/process\.env/);

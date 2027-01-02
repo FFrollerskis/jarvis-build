@@ -82,6 +82,12 @@
     "escalation": "eier (se runbook)",
     "runbook": "docs/runbooks/WPG2_PERSONAL.md"
   },
-  "pending_work": [],
+  "pending_work": [
+    {
+      "wp": "WP-CTX1",
+      "note": "Innkobling av den personlige kontekstmotoren (skriving av context_observations og lesevei) er FRYST: ny persondatabehandling krever DPIA og eierbeslutning. Flagget JARVIS_PERSONAL_CONTEXT har ingen effekt.",
+      "reserved_migrations": []
+    }
+  ],
   "notes": []
 }

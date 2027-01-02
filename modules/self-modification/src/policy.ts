@@ -57,8 +57,25 @@ const E3PP_DIRECTORY_ROOTS: readonly string[] = Object.freeze([
   "modules/core/src/ai-egress"
 ]);
 
-/** Alle rot-forankrede beskyttede kataloger: fix1 først, så fix4, E3PP sist (hver MÅ ha en sonde i `REQUIRED_PROTECTED_DIRECTORY_PROBES`, i samme rekkefølge). */
-export const PROTECTED_DIRECTORY_ROOTS: readonly string[] = Object.freeze([...FIX1_DIRECTORY_ROOTS, ...FIX4_DIRECTORY_ROOTS, ...E3PP_DIRECTORY_ROOTS]);
+/**
+ * WP-E3SWEEP (siste gjennomgang FØR eierens signering): flere kataloger der HELE treet er håndheving. En NY fil her er E3 uten ny sonde.
+ *   - `modules/expert-registry`: ekspertregisterets publisering, tilbakekalling, evalueringsdom, faglig godkjenning og oppslagets omfangsgrenser.
+ *   - `modules/eval-lab`, `modules/evolution-radar`: dommen, budsjettet og kildekontrollen som styrer om en endring går videre.
+ *   - `ops/supply`: leverandørkjedeportene (installasjonsskript, låsegraf, proveniens, risiko og registeroppslag).
+ *   - `modules/telephony`: nødanrop, samtykke, sperrer for utgående anrop og signaturkontroll av innkommende kall.
+ *   - `modules/empire-runtime`: sikkerhetsnivået pr. virksomhet (gulv, heving og eierens endringer).
+ *   - `modules/learning`, `modules/knowledge-gap`: hvilke hendelser det får læres av (utelukkelse, isolasjon, sletting og oppbevaring).
+ *   - `config/system`: registrene systemvaktene leser (unntak, flytliste, porter og sveip).
+ *   - `modules/connector-sdk/src/manifests`: connector-manifestene (klasse, idempotens og drift mot registeret).
+ *   - `ops/nas`: operatørskriptene for utrulling, innrulling, hemmeligheter og tilkoblinger, med testene deres.
+ */
+const E3SWEEP_DIRECTORY_ROOTS: readonly string[] = Object.freeze([
+  "modules/expert-registry", "modules/eval-lab", "modules/evolution-radar", "ops/supply", "modules/telephony", "modules/empire-runtime", "modules/learning", "modules/knowledge-gap",
+  "config/system", "modules/connector-sdk/src/manifests", "ops/nas"
+]);
+
+/** Alle rot-forankrede beskyttede kataloger: fix1 først, så fix4, E3PP og E3SWEEP sist (hver MÅ ha en sonde i `REQUIRED_PROTECTED_DIRECTORY_PROBES`, i samme rekkefølge). */
+export const PROTECTED_DIRECTORY_ROOTS: readonly string[] = Object.freeze([...FIX1_DIRECTORY_ROOTS, ...FIX4_DIRECTORY_ROOTS, ...E3PP_DIRECTORY_ROOTS, ...E3SWEEP_DIRECTORY_ROOTS]);
 
 /** WP-EV0 fix1 (A-F2): kataloger som er beskyttet på ALLE nivåer (git-metadata, Claude-/hook-oppsett): en nestet `.claude/settings.json` styrer også verktøyene. */
 export const PROTECTED_DIRECTORY_NAMES: readonly string[] = Object.freeze([".git", ".claude", ".husky"]);
@@ -271,7 +288,61 @@ export const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   //   Nestede `node_modules` kan skygge pakkene (rot-`node_modules/` står i manifestet).
   /(^|\/)node_modules(\/|$)/i,
   // Rot-forankrede kataloger (se `E3PP_DIRECTORY_ROOTS`), SIST.
-  ...E3PP_DIRECTORY_ROOTS.map(rootDirectoryPattern)
+  ...E3PP_DIRECTORY_ROOTS.map(rootDirectoryPattern),
+  // WP-E3SWEEP: håndhevingsfiler i blandede mapper, SIST.
+  //   Navnefamiliene i API-pakken (hele prefikset, som manifestreglene): sikkerhetsnivå, evaluering og radar, erfaringsregisteret, ekspertregisteret (oppslag, eier-CLI og verifikasjon), utrullingsporten og tjenestemålene den leser.
+  /^apps\/api\/src\/(empire-|eval-lab|evolution-radar|experience-ledger-|expert-|release-|slo-).*$/i,
+  //   Frys- og utrullingskoblingene, penger og telefoni, og eierens ruter med egne eier-/step-up-krav.
+  /^apps\/api\/src\/(connector-freeze|evolution-source|finance-actions|finance-owner-wiring|identity-profile-routes|knowledge-gap-routes|situation-signal-routes|telephony-wiring|tool-ledger-routes|vision-routes)\.ts$/i,
+  //   Autonomifullmakten, tjenestemålene utrullingsporten leser og selvmodellens vurdering av personlig innhold.
+  /^modules\/executive\/src\/(service|slo\/(definitions|evaluate|extended|index|report)|self-model\/render)\.ts$/i,
+  //   Kunnskapspakkene: verifikasjon, injeksjonskontroll, bruksregler, eksport og tilbakekalling.
+  /^modules\/expertise\/src\/(caveats|export-filter|freshness|injection-review|injection-scanner|recall|router|verification)\.ts$/i,
+  //   Utgiftstak, eieravgrensning, beløp og domeneregler andre porter henter.
+  /^modules\/finance\/src\/(owner-scope|spend-cap|wallester-amount)\.ts$/i,
+  //   Kallstedene som henter hos leverandørene utenom verktøyporten og spør eierens frys (finans-sveipene og avstemmingen).
+  /^modules\/finance\/src\/((neonomics|reconciliation|stripe|vipps|wallester)-sweep|reconciliation)\.ts$/i,
+  /^modules\/(business\/src\/references|consent\/src\/merge-group|incidents\/src\/cloud-execution|situations\/src\/domain-name|tasks\/src\/task-service)\.ts$/i,
+  //   Slette- og gjenopprettingssperrene.
+  /^modules\/core\/src\/(db\/database-registration|services\/erasure-fence)\.ts$/i,
+  //   Verktøylaget: eierstopp og frys, step-up, uavklart utfall, ubetrodd innhold, godkjenningsflate og eiersynlighet.
+  /^modules\/tool-gateway\/src\/(auth-step|crm-merge-tools|daily-brief|expert-transport|freeze-coverage|memory-transport|nested-outcome|owner-stop|pasted-content)\.ts$/i,
+  /^packages\/contracts\/src\/(change-freeze|evolution-radar)\.ts$/i,
+  //   Adgangsporten for finjustering.
+  /^ops\/acceptance\/finetune-admission(-cli\.mjs|\.mjs|\.d\.mts)$/i,
+  //   Definisjonsfilene som fastsetter klassen (C/D) og eierkravet for verktøyhandlinger, pakkenes barrel-filer og transporten for dynamisk oppdagede verktøy.
+  /^apps\/api\/src\/run-rate\.ts$/i,
+  /^modules\/(governance\/src\/(index|transport)|growth\/src\/experiments\/(experiment-tools|index)|situations\/src\/signals-transport|tool-gateway\/src\/mcp-zapier-transport)\.ts$/i,
+  //   Connector-katalogen som gir sikkerhetsnivå-gulvet pr. virksomhet (klassen pr. connector).
+  /^modules\/connector-sdk\/src\/(derive|index|production-definitions)\.ts$/i,
+  //   Koblingsvaktene (testfiler) og støttefilene som bestemmer hva de sjekker.
+  /^apps\/api\/test\/(secfix29-read-egress-guard|secfix32-delegation-and-wiring|secfix32-idempotent-claims|wpautonomy1-wiring|wpev4-eval-wiring|wpex0b-expert-registry-wiring|wpex1-expert-lookup-wiring|wpjx6a-identity-authority|wpjx6a-owner-stop-parity|wpjx7a-knowledge-gap-wiring|wpsecfix35-freeze-coverage|wpwire1a-policy-journal-model-flight|wpwire1a-policy-journal)\.test\.ts$/i,
+  /^apps\/api\/test\/support\/(class-c-universe|wpt1-production-definitions)\.ts$/i,
+  //   Modellrådgiveren og samtykkehåndhevingen.
+  /^modules\/(model-gateway\/src\/routing-advisor|consent\/src\/enforcement-service)\.ts$/i,
+  //   Kontrollsenterets visninger som holder tilbake begrenset finansinnhold (Autoritet-senteret og policy-journalen kom til i kjede 13).
+  /^apps\/api\/src\/control-center\/(ai|authority|operations|policy-journal|security)\.ts$/i,
+  //   Nettlesergatewayen, redigering før logg, supporttransporten og signaturkontrollen for produktbruksdata.
+  /^apps\/browser-gateway\/src\/(browser-engine|server)\.ts$/i,
+  /^modules\/(incidents\/src\/redact|support\/src\/transport|business\/src\/product-usage-sources)\.ts$/i,
+  //   Godkjenningssigneringen på eierens enheter.
+  /^apps\/mobile\/Sources\/(JarvisKit\/JarvisClient|JarvisWatch\/WatchApp|JarvisiOS\/JarvisApp)\.swift$/i,
+  //   Akseptanseporten for NAS-installasjonen.
+  /^ops\/acceptance\/nas-ua0-gate\.sh$/i,
+  //   Vaktene for nødbrems, step-up, stopp før utsendelse og manifestkontrollen, og hjelperne vaktene leser.
+  /^apps\/api\/test\/(secfix4-worker-register-guard|wpsecfix20-confirmation-approval|secfix6-route-auth-register|wps1-stepup-gate-wiring|wpg2-apple-dav-routes|wpg4-signals-wiring|wpe3sweep-manifest-invariants-wiring)\.test\.ts$/i,
+  /^apps\/api\/test\/support\/(stepup-gate-ast|grant-client|h0-db|scripted-pool)\.ts$/i,
+  /^modules\/(tasks\/test\/secfix4-drain-gate\.test|core\/test\/support\/wpmc3-fix1-db|tool-gateway\/test\/support\/fake-dav-server)\.ts$/i,
+  //   Filer manifestet alt dekket (`-guard.ts`), slik at de to lagene er like strenge.
+  /^modules\/(core\/test\/support\/sink-guard|tool-gateway\/test\/support\/drive-url-guard)\.ts$/i,
+  //   Frys-skanneren og vaktene i systemmodulen, etter navn (koden kan ikke navngi modulen med sti).
+  /^(.*\/)?frozen\.ts$/i,
+  /^.*\.guard\.test\.ts$/i,
+  //   Kjede 13: produsenten av eierens erfaringsrettelser og minne-eksporten (JSON: helse-isolasjon og hemmelighetsredigering; Markdown: lagret tekst vises inert).
+  /^apps\/api\/src\/experience-correction\.ts$/i,
+  /^modules\/memory\/src\/export-(json|markdown)\.ts$/i,
+  // Rot-forankrede kataloger (se `E3SWEEP_DIRECTORY_ROOTS`), SIST.
+  ...E3SWEEP_DIRECTORY_ROOTS.map(rootDirectoryPattern)
 ];
 
 /**

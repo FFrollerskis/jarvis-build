@@ -115,7 +115,7 @@ Delt arbeid (OAuth-token-utveksling) kobles fra det enkelte kallets signal og hv
 
 **Tester:** `modules/core/test/wpk-policy-audit-sink.test.ts` (34, ekte Postgres som begrenset rolle), `modules/policy/test/wpk-decision-ids.test.ts` (15), `modules/tool-gateway/test/wpk-053-policy-sink-e2e.test.ts` (3), `apps/api/test/wpk-policy-audit-center.test.ts` (9, inkl. wiring-vakt: flagget AV = ingenting koblet), samt oppdaterte vakter (se §9).
 
-**Gjenstår (`DEFERRED`/`PARTIAL`):** journalen er `DORMANT` til Tobias setter flagget; ikke kjørt mot NAS; ingen UI utover Authority Center-raden; kø i minnet betyr at et prosesskrasj kan miste uskrevne hendelser (de ligger fortsatt i `audit_events` for det som ledet til en handling - journalen er et supplement); retensjon og erasure for `audit_events`/`policy_decisions` er eierbeslutninger (JARVIS-030/074, uendret).
+**Gjenstår (`DEFERRED`/`PARTIAL`):** journalen er `DORMANT` til Tobias setter flagget; ikke kjørt mot NAS; ingen UI utover Authority Center-raden (fra WP-WIRE1a finnes også en lesevisning i Autoritet-senteret bak `JARVIS_CONTROL_POLICY_JOURNAL`, se WPWIRE1A_DEAD_ENDS); kø i minnet betyr at et prosesskrasj kan miste uskrevne hendelser (de ligger fortsatt i `audit_events` for det som ledet til en handling - journalen er et supplement); retensjon og erasure for `audit_events`/`policy_decisions` er eierbeslutninger (JARVIS-030/074, uendret).
 
 ## 5. JARVIS-054 - system-kall bærer jobb- og spor-ID
 

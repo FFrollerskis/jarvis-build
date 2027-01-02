@@ -21,7 +21,7 @@ Utfallsevidens har INGEN egen tabell (den eies av `ev.outcome-ledger`, D-547).
 | Kilde | Leses | Leses ALDRI | Utfall |
 |---|---|---|---|
 | `tool_executions` (180 d, kun klasse B-D har rad) | verktøy, handling, status, tidspunkt, avklart av eier, aktør, jobb og spor | før-/ettertilstand, parametre, ekstern id, begrunnelser, avklaringstekst | `SUCCESS` kun: avklart av eier eller håndhevet etterbetingelse (klasse D). `failed` → `FAILED`. Alt annet `UNKNOWN` |
-| `tasks` (avsluttede) | status, avbrytelse, kontraktens lukkede felt | mål, tekst, resultat | `completed` → `UNKNOWN` (selvrapportert), `failed` → `FAILED`, avbrutt → `UNKNOWN` |
+| `tasks` (avsluttede) | status, avbrytelse, kontraktens lukkede felt; mål, svar og feiltekst kun i minnet, til klassifisering (WP-CI1b §3) | lagres aldri: mål, kontrakt, svar, feiltekst | `completed` → `UNKNOWN` (selvrapportert), `failed` → `FAILED`, avbrutt → `UNKNOWN` |
 | `situation_signal_log` (30 d) | signalkilde, stadium, prioritet, varslet, utfall | signaltekst og grunner | `UNKNOWN` (en vurdering uten handling beviser ingenting) |
 | `events` (`CorrectionReceived`) | scoped refs og lukkede felt | korreksjonsteksten; ubetrodde hendelser ignoreres | (korreksjon, ikke erfaring) |
 
@@ -34,14 +34,14 @@ produsentene bruker `executive` eller `coding`). I praksis er derfor `situation.
 (`JARVIS_SITUATION_SIGNALS=on`, av som standard). Verktøy i klasse B gir `tool.write_reversible` og klasse C og D `UNKNOWN` (bare når kallet hører til en jobb med kjent minneområde), og interne jobber med minneområde gir
 `agent.mutating` (selvmodifiseringsjobbene har ingen og gir bare merket `space_unknown`). Ingen av disse er læringsegnet.
 
-**Utelatt helt:** helse- og gjesterom, `SECRET_RESTRICTED` og begrensede domener (lagres aldri, heller ikke med merkelapp); ukjent minneområde (kun merke `space_unknown`); rader fra før en fullført sletting.
+**Utelatt helt:** gjenkjente helseopplysninger (nøkkelordbasert, ikke uttømmende), helse- og gjesterom, økonomi- og helseverktøy (også jobber som har fått tilgang til dem via `allowed_tools`, og kallene under dem), `SECRET_RESTRICTED` og begrensede domener (lagres aldri, heller ikke med merkelapp); jobber systemet selv har merket begrenset, eller der svaret eller feilen har strengt fortrolig innhold som systemet gjenkjenner, og kallene under dem (WP-CI1b §3; kall under en jobb med verktøy registreres først når jobben er avsluttet); ukjent minneområde (kun merke `space_unknown`); rader fra før en fullført sletting. Andre jobber som bare nevner penger (f.eks. budsjett eller faktura) kan være med, kun som referanser uten tekst.
 
 **PARTIAL (dokumentert):** verktøykall uten jobb har ukjent område og fanges ikke, f.eks. PR-publiseringen, som ikke sender `task_id` (et `memory_space`-felt på ledgeren ville lukket hullet, forslag).
 
 ## 3. Idempotens og etterpåklokskap
 
 Deterministiske id-er av (tenant, kilde, nøkkel) og merker gir nøyaktig én erfaring selv etter retry eller krasj midt i en runde. Utfallet følger kilden: `UNKNOWN` kan bli verifisert, og et verifisert utfall
-endres kun av et strengt NYERE skriv i kilden (ny utførelse under samme nøkkel, eller eierens avklaring), aldri av en eldre eller samme observasjon. Unnlatelser bygger KUN på det som var kjent på
+endres kun av et strengt NYERE skriv i kilden (ny utførelse under samme nøkkel, eller eierens avklaring), aldri av en eldre eller samme observasjon. Et nyere skriv med samme utfall flytter observasjonstiden (et nytt utfall som kan rettes, WP-CI1b). Unnlatelser bygger KUN på det som var kjent på
 avgjørelsestidspunktet (feltene kopieres fra erfaringen fra da); det senere står i egne `later_*`-felt, og databasen håndhever at beviset er nyere. Glemte, utelatte og undertrykte signaler teller aldri som senere bevis.
 Prosjektoren og «glem dette» deler en lås per tenant, så en runde som pågår kan ikke skrive en glemt erfaring tilbake.
 
@@ -80,9 +80,9 @@ skjer i en ny migrasjon.
 
 | Punkt | Status |
 |---|---|
-| Skjermflate for innsyn/glemming | `DEFERRED` (API og terminal finnes) |
+| Skjermflate for innsyn/glemming | levert i WP-CI1b (`WPCI1B_EXPERIENCE_CORRECTIONS.md`), `DORMANT` bak flagg |
 | Verifiserte utfall fra `ev.outcome-ledger` (EV-11) | `DEFERRED` (WP-CI1b) |
-| Produsenter for CRM-, samtale-, forpliktelses- og påminnelseshendelser; `CorrectionReceived` har ingen produsent ennå | `DEFERRED` / `PARTIAL` |
+| Produsenter for CRM-, samtale-, forpliktelses- og påminnelseshendelser; `CorrectionReceived` produseres kun av eierrettelsen (WP-CI1b) | `DEFERRED` / `PARTIAL` |
 | Verktøykall uten jobb (ukjent område) | `PARTIAL` |
 | Rene lesinger (klasse A, `tool.read`) fanges ikke; `agent.readonly` bare ved manuell innsending | `PARTIAL` / `DEFERRED` |
 | Automatisk opprydding mens flagget er AV (terminalens `purge`/`forget` virker) | `DEFERRED` |

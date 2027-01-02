@@ -49,7 +49,8 @@ describe("R8b register: form og dekning", () => {
     // WP-JX7a: +`/owner/knowledge-gaps` (eier: kun lesing) og `.../dismiss` (eier+step-up). Samlet: eier 39, eier+step-up 38.
     // WP-JX6a: +`/owner/identity-profile` (eier: kun lesing) og `.../write` (eier+step-up). Samlet: eier 40, eier+step-up 39.
     // WP-MCE1: +`/empire/tier` (eier: les og avstem) og `/empire/tier/change` (eier+step-up; klasse D i tjenesten). Samlet: eier 41, eier+step-up 40.
-    expect(counts).toEqual({ "anonym": 19, "grant": 49, "eier": 41, "eier+step-up": 40 });
+    // WP-CI1b: +`/owner/experience-ledger/correct` (eier+step-up). Samlet: eier+step-up 41.
+    expect(counts).toEqual({ "anonym": 19, "grant": 49, "eier": 41, "eier+step-up": 41 });
   });
 });
 
@@ -106,6 +107,21 @@ describe("R8b server.ts: påstanden har dekning i rute-blokken", () => {
       expect(facts.owner, path).toBe(true);
       expect(facts.text, path).toMatch(/deps\.owner\.person_id[\s\S]*delegation_id !== undefined/);
     }
+  });
+
+  it("server.ts gir rutemodulene de EKTE eier- og step-up-portene (aldri en attrapp)", () => {
+    const server = code("apps/api/src/server.ts");
+    const forms = (name: string): string[] => [...server.matchAll(new RegExp(`\\b${name}\\s*:\\s*([^\\n]*)`, "g"))].map((match) => (match[1] ?? "").trim());
+    expect([...new Set(forms("requireOwner"))]).toEqual(["(identity, subject) => requireOwner(res, deps, identity, subject),"]);
+    expect([...new Set(forms("stepUp"))]).toEqual(["(identity, action) => stepUpDenial(identity, action),"]);
+    expect(forms("requireOwner")).toHaveLength(12);
+    expect(forms("stepUp")).toHaveLength(6);
+    // `/personal/`-ruten får step-up-porten som kortform; den skal aldri overstyres med en egen funksjon.
+    expect(server).not.toMatch(/\bstepUpDenial\s*:/);
+    // Eierporten til kontrollsentrene, ledger-, meldings- og telefonirutene er alltid den ekte `deps.ownerGate`.
+    const ownerGates = [...server.matchAll(/\bownerGate\s*:\s*([^,\n}]*)/g)].map((match) => (match[1] ?? "").trim());
+    expect([...new Set(ownerGates)]).toEqual(["deps.ownerGate"]);
+    expect(ownerGates).toHaveLength(4);
   });
 });
 
@@ -220,14 +236,21 @@ describe("R8b tabellstyrte flater", () => {
 });
 
 describe("R8b øvrige moduler: markører i koden", () => {
-  it("/owner/experience-ledger: eier for lesing; glemming har i tillegg step-up, og eierporten kommer først", () => {
+  it("/owner/experience-ledger: eier for lesing; rettelse og glemming har i tillegg step-up, og eierporten kommer først", () => {
     expect(claimOf("POST /owner/experience-ledger")).toBe("eier");
+    expect(claimOf("POST /owner/experience-ledger/correct")).toBe("eier+step-up");
     expect(claimOf("POST /owner/experience-ledger/forget")).toBe("eier+step-up");
     const text = code("apps/api/src/experience-ledger-routes.ts");
     expect(text).toMatch(/if \(!\(await h\.requireOwner\(identity, \{ tool_id: EXPERIENCE_LEDGER_TOOL_ID, action: label \}\)\)\) return true;/);
+    expect(text).toMatch(/if \(correcting\) \{\s*const stepUp = h\.stepUp\(identity, "experience_ledger_correct"\);/);
     expect(text).toMatch(/if \(forgetting\) \{\s*const stepUp = h\.stepUp\(identity, "experience_ledger_forget"\);/);
     expect(text.indexOf("h.requireOwner(identity")).toBeLessThan(text.indexOf("h.stepUp(identity"));
-    expect(text.indexOf("h.stepUp(identity")).toBeLessThan(text.indexOf("deps.forget("));
+    // Hver skriving har sin EGEN step-up foran sin egen tjenestekall.
+    for (const [action, call] of [["correct", "deps.correct("], ["forget", "deps.forget("]] as const) {
+      const stepUpAt = text.indexOf(`h.stepUp(identity, "experience_ledger_${action}")`);
+      expect(stepUpAt, action).toBeGreaterThan(-1);
+      expect(stepUpAt, action).toBeLessThan(text.indexOf(call));
+    }
   });
 
   it("/owner/identity-profile: eier for lesing; skriving har i tillegg step-up, og eierporten kommer først", () => {
