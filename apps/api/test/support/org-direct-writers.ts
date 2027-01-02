@@ -76,8 +76,10 @@ export const ORG_DIRECT_WRITERS: readonly OrgWriterEntry[] = [
     "/personal/family/topology", "/personal/family/circle", "/personal/family/invitations", "/personal/family/shares", "/personal/family/shared/read", "/personal/family/delegations",
     "/personal/family/lists", "/personal/family/list/items", "/personal/family/events",
     "/personal/dav/collections", "/personal/dav/list", "/personal/dav/get",
-    "/owner/experience-ledger", "/owner/knowledge-gaps"
+    "/owner/experience-ledger", "/owner/identity-profile", "/owner/knowledge-gaps"
   ]),
+  // WP-JX6a: eierens profilversjon skrives direkte av lageret, gjennom den samme skriveporten som chat og minne (en suspendert org tar den ikke imot; lesing er uendret).
+  post("/owner/identity-profile/write", "port", { file: "apps/api/src/identity-profile-store.ts", needle: "assertOrgDirectWrite(identity.tenant_id, \"identity_profile\")" }),
   ...group("identity", [
     "/session/authorize", "/voice/session/authorize", "/session/switch-org", "/recovery/request", "/recovery/confirm", "/recovery/cancel", "/recovery/contact/cancel",
     "/devices/challenge", "/devices/register", "/owner/identity-links"

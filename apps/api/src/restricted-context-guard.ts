@@ -70,6 +70,17 @@ export function toolOutputBearsRestrictedJob(source: string | undefined, output:
 }
 
 /**
+ * WP-JX6a: bærer selvdiagnosen identitetsprofilen eller tilstedeværelsen til modellen? Kun `executive.get_self_diagnosis` og kun den TRUSTED booleanen `personal_context: true` som `ExecutiveTransport` setter FØRST i objektet
+ * (bare for en lokal modell på eierens egne kanaler). En avkortet utdata beholder starten av objektet, så merket leses også der. Samtalemotoren lagrer da svaret begrenset.
+ */
+export function toolOutputBearsPersonalContext(source: string | undefined, output: unknown): boolean {
+  if (source !== "executive.get_self_diagnosis" || typeof output !== "object" || output === null) return false;
+  const o = output as { personal_context?: unknown; truncated?: unknown; preview?: unknown };
+  if (o.personal_context === true) return true;
+  return o.truncated === true && typeof o.preview === "string" && o.preview.startsWith("{\"personal_context\":true");
+}
+
+/**
  * WP-SECFIX27: bærer en jobblesing (`tasks.get_task_status`) et jobbview med `history_origin` til modellen? Da merkes turen som om de merkede eller uferdige radene sto i konteksten, så svaret og det modellen
  * gjør videre i turen får samme nivå. En utkuttet output kan ikke avgjøres og regnes som `marked` (fail-closed).
  */

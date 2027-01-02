@@ -29,6 +29,7 @@ import { orgRuntimeOrExit, sweepRotationTargets } from "./org-runtime-wiring.ts"
 import { aiEgressOrExit } from "./ai-egress-wiring.ts";
 import { outcomeLedgerOrExit, runOutcomeLedgerSweepForAllTenants } from "./outcome-ledger-wiring.ts";
 import { buildSelfModelReaders } from "./self-model-readers.ts";
+import { connectorStopFacts, selfModelConnectorStatus } from "./self-model-connectors.ts";
 import { backupStatusSourceFromEnv } from "./backup-status.ts";
 import { connectorFrozenCheck } from "./connector-freeze.ts";
 import { watchdogIntervalMsFromEnv, watchdogRunSource } from "./watchdog-status.ts";
@@ -117,7 +118,7 @@ import {
   MODEL_SURFACE_ALLOWLIST, MODEL_SURFACE_QUARANTINE_WRITES, resolveModelToolSurface, PgGithubRateLimitStore,
   PgTelegramOffsetStore, TelegramCommandPoller, createTurnContext, viewWithoutOwnerMessage, jobIdentityFor, telegramClassDNotifier, TelegramTransport, SlackTransport, DiscordTransport, TwilioTransport, BraveSearchTransport, SentryTransport, GoogleMapsTransport, GoogleSheetsTransport, TavilyTransport, ExaTransport, GooglePlacesTransport, GoogleRoutesTransport, GrafanaTransport, PrometheusTransport, DropboxTransport, NotionTransport, OneDriveTransport, MicrosoftOutlookTransport, N8nTransport, SpotifyTransport, WhatsAppTransport, MakeTransport, OpenAIImagesTransport, TelnyxTransport, RunwayTransport, KlingTransport, GoogleVeoTransport, HiggsfieldTransport, TodoistTransport, TrelloTransport, JiraTransport, LinearTransport, HubSpotTransport, PipedriveTransport, ToolGateway, VercelTransport, HomeAssistantTransport, MicrosoftGraphAuth, homeAssistantTools, buildStatusSource, calendarSource, driveTransportsIfConfigured,
   assertRequestDigestModeValid, emailSource, firstWaveTools, parseDockerMutationTargets, parseGceMutationTargets, parseLedgerReconcileConfig, runLedgerReconcileForAllTenants, splitTextForMessages, OWNER_STEP_UP_CHANNELS, tasksSource, schedulerSource, DailyScheduler, runConnectorHealthSweep,
-  CONNECTOR_REGISTRY, FORBIDDEN_MODEL_TOOL_IDS, listConnectorStatus,
+  CONNECTOR_REGISTRY, FORBIDDEN_MODEL_TOOL_IDS, listConnectorStatus, ownerStopSnapshotOf,
   CloudflareTransport, INFRA_GATED_TOOL_IDS, cloudControlToolDefinitions, parseCloudflareMutationZones,
   InfisicalTransport, LangfuseTransport, PostgresOpsTransport, parseInfisicalRotationIds, parsePostgresOpsConfig,
   configureGoogleOAuthClientSource, createVaultFirstConfigReader, primeGoogleDriveCredentialCheck, revocationAwareSecrets,
@@ -143,7 +144,7 @@ import {
 } from "@jarvis/situations";
 import { createSituationSignalsWiring } from "./situation-signals-wiring.ts";
 import { enforceLocalModelEndpoints, localModelNoRedirect } from "./local-model-endpoints.ts";
-import { ExecutiveService, ExecutiveTransport, executiveToolDefinitions, parseFollowUpPushPolicy, renderSelfDiagnosisNo, type SelfDiagnosis } from "@jarvis/executive";
+import { ExecutiveService, ExecutiveTransport, bearsPersonalContext, executiveToolDefinitions, parseFollowUpPushPolicy, renderSelfDiagnosisNo, type SelfDiagnosis } from "@jarvis/executive";
 import { GovernanceService, GovernanceTransport, governanceToolDefinitions } from "@jarvis/governance";
 import { OwnerControlsTransport, ownerControlsToolDefinitions } from "@jarvis/owner-controls";
 import {
@@ -178,6 +179,7 @@ import { buildSloReaders, createConfiguredSloReportProvider } from "./slo-source
 import { parseIncidentProducerConfig, startApiIncidentProducers } from "./incident-producers.ts";
 import { startDiagnosticIndexProjector } from "./diagnostic-index-wiring.ts";
 import { startExperienceLedger } from "./experience-ledger-wiring.ts";
+import { identityPresenceOrExit } from "./identity-presence-wiring.ts";
 import { empireOrExit } from "./empire-wiring.ts";
 import { startKnowledgeGaps } from "./knowledge-gap-wiring.ts";
 import { createInfraStatusSource } from "./infra-status-source.ts";
@@ -306,6 +308,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-EV11 (HF2 EV-11): utfalls- og evidenslageret (rapportseksjon EV-11 og en nattlig jobb som fører avgjorte vekst-eksperimenter og rydder etter oppbevaringsgrensen) - KUN med JARVIS_EV_OUTCOME_LEDGER=on (ÉN ny variabel, leses ÉN gang her; en ukjent verdi eller en ugyldig oppbevaringsverdi stopper oppstarten, kun koden i meldingen).
   // PÅ krever migrasjon 285. AV: ingen databaselesing, ingen jobb, ingen seksjon og ingen logglinje (identisk med main). Lageret er evidens: ingenting her aktiverer læring eller endrer en terskel.
   const outcomeLedger = await outcomeLedgerOrExit(pool, "api", process.env);
+  // WP-JX6a: identitetsprofilen (JARVIS_IDENTITY_PROFILE=on, migrasjon 225) og tilstedeværelse (JARVIS_PRESENCE=on) - kun lesefelt i selvdiagnosen og eierens profilruter; gir ingen autoritet.
+  // AV: ingen leser, ingen rute og intet databasekall (identisk med main); en ukjent flaggverdi stopper oppstarten.
+  const identityPresence = await identityPresenceOrExit(pool, process.env);
   // WP-MC9 del b (HF3 MC-9): org-runtimen (flagg JARVIS_MC_PER_ORG_FANOUT; AV = ingen lesing, ingen installert runtime og et tomt gateway-objekt), se org-runtime-wiring.ts.
   const orgRuntime = await orgRuntimeOrExit(pool, "api", process.env, { owner, tenants: ownerTenants, connections, membershipEnabled: mcMembership.enabled });
   // WP-T1 (JARVIS-102): en ukjent JARVIS_TOOL_REQUEST_DIGEST (typo) stopper oppstarten i stedet for å kjøre i en modus eieren ikke trodde (tom/usatt = off).
@@ -338,7 +343,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     tenantId: owner.tenant_id,
     meshStatus: () => gateway.meshStatus(),
     controlState: () => selfModelControls.getControlState(),
-    connectorStatus: () => listConnectorStatus(toolGateway),
+    // JX6-09: beriket med registerets stopp-regler (frys/tilbakekall/bygget/aktiv) - selvdiagnosen presenterer aldri en stanset tilkobling som virksom.
+    connectorStatus: () => selfModelConnectorStatus(toolGateway),
     // EV-0 oppstartsresultat (konstitusjon + endringsregister); null til sjekken har kjørt -> UKJENT.
     ev0Status: () => getLastEv0BootStatus(),
     build: () => ({ sha: process.env["JARVIS_BUILD_SHA"]?.trim() || null, version: process.env["JARVIS_VERSION"]?.trim() || "0.1.0" }),
@@ -1416,11 +1422,14 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
             backupStatusReadable: backupStatusSource !== undefined,
             // WP-OPS2a K1: samme bryter som leseren - uten registrerte tikk står den gamle begrensningen («jeg ser ikke watchdogens status»).
             watchdogStateReadable: incidentProducerConfig.enabled
-          }
+          },
+          ...identityPresence.selfModel
         },
         slo: { report: sloReports },
         // WP-C3 (Q-45 b): autentiseringsmetode (pat/app, installasjons-id, utløp, repo-scope, rettigheter) i get_connector_status - aldri tokenverdier.
         connectorAuth: (connectorId) => (connectorId === "github" ? githubAuth.connectorAuthInfo() : undefined),
+        // WP-JX6a: eierens pause og tilbakekall i get_capability_status og get_connector_status, med gatewayens egen regel (samme fakta som selvdiagnosen).
+        ownerStop: { snapshot: async () => ownerStopSnapshotOf(await selfModelControls.getControlState()), connectors: () => connectorStopFacts(toolGateway.list()) },
         evolution: { report: evolutionReports },
         aiMesh: { report: aiMeshReports },
         // WP-E1 (UA-5, JARVIS-068): driftsstatus - åpne hendelser (fase/alvorlighet/sannhetsmerking), skymål (helse + siste journalførte endring) og produsentenes helse. Kun lesing under RLS, ingen hemmeligheter.
@@ -1688,7 +1697,10 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
       async run(identity, opts) {
         const result = await toolGateway.execute({ identity, tool_id: "executive", action: "get_self_diagnosis", parameters: {} });
         if (!result.ok || result.data === undefined) return null;
-        return renderSelfDiagnosisNo(result.data as unknown as SelfDiagnosis, opts.brief ? { maxFindings: 3 } : { maxFindings: 10, includeLimitations: true });
+        const diagnosis = result.data as unknown as SelfDiagnosis;
+        // WP-JX6a: flagget sier om teksten gjengir profil eller tilstedeværelse (kun i den fulle rapporten); samtalemotoren lagrer da turen begrenset.
+        const personal_context = !opts.brief && bearsPersonalContext(diagnosis);
+        return { text: renderSelfDiagnosisNo(diagnosis, opts.brief ? { maxFindings: 3 } : { maxFindings: 10, includeLimitations: true }), personal_context };
       }
     },
     // EV-2 (D-417): hurtigbanens «hvor bra yter du» går gjennom Tool Gateway (Policy + revisjon) - samme verktøy som modellen kan kalle.
@@ -1909,6 +1921,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...(memoryData ? { memoryData } : {}),
     // WP-CI1a: eierens innsyn i erfaringsregisteret (`/owner/experience-ledger`, `.../forget`) finnes KUN med JARVIS_CI_EXPERIENCE=true. Eier-porten er `ownerGate` over.
     ...(experienceLedger ? { experienceLedger: experienceLedger.api } : {}),
+    // WP-JX6a: eierens profilruter (`/owner/identity-profile`, `.../write`) finnes KUN med JARVIS_IDENTITY_PROFILE=on. Eier-porten er `ownerGate` over.
+    ...(identityPresence.api ? { identityProfile: identityPresence.api } : {}),
     ...(empire ? { empire: empire.routes } : {}),
     // WP-JX7a: eierens innsyn i kunnskapshullene (`/owner/knowledge-gaps`, `.../dismiss`) finnes KUN med JARVIS_KNOWLEDGE_GAP=on. Eier-porten er `ownerGate` over.
     ...(knowledgeGaps ? { knowledgeGaps: knowledgeGaps.api } : {}),

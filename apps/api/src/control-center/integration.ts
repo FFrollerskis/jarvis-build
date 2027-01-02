@@ -1,6 +1,6 @@
 // .ts-utvidelser kreves: filene kjøres direkte med Nodes type-stripping (ingen build-steg)
 import { BUSINESS_INTERNAL_CREDENTIAL_REF } from "@jarvis/business";
-import { PROVIDER_CREDENTIAL_REFS as COMMS_PROVIDER_CREDENTIAL_REFS } from "@jarvis/comms";
+import { PROVIDER_CREDENTIAL_REFS as COMMS_PROVIDER_CREDENTIAL_REFS, channelOfProvider, type CommsProvider } from "@jarvis/comms";
 // WP-I2a: KUN hovedinngangen (ren lesemodell); `@jarvis/connector-sdk/testing` (fake-harness, kontraktskitt, bro) importeres aldri fra produksjonskode (JARVIS-096).
 import { DEBT_EVENT_KINDS, computeConnectorDebt, summarizeConnectorDebt, type ConnectorDebt, type DebtEventKind, type DebtFactorId, type DebtInput, type DebtLedgerGroup } from "@jarvis/connector-sdk";
 import {
@@ -319,18 +319,29 @@ export function connectorViews(
 
 /** Referansene en `credential_ref_resolver` kan løse til: finans- og meldingsleverandørenes. */
 const RESOLVABLE_REFS: readonly string[] = [...new Set([...Object.values(FINANCE_PROVIDER_CREDENTIAL_REFS), ...Object.values(COMMS_PROVIDER_CREDENTIAL_REFS)])];
+/** Telefonoppringing løses kun til en leverandør med telefonkanal, selv om telefonverktøyet erklærer meldingsverktøyets oppslag (som svarer for hver meldingsleverandør). */
+const PHONE_REFS: ReadonlySet<string> = new Set(
+  Object.entries(COMMS_PROVIDER_CREDENTIAL_REFS).flatMap(([provider, ref]) => (channelOfProvider(provider as CommsProvider).includes("phone") ? [ref] : []))
+);
+
+/**
+ * Referansene handlingen kan kalles med: den statiske, eller (med `credential_ref_resolver`) de finans- og meldingsreferansene definisjonen SELV erklærer en tilkobling for (telefonverktøyet: kun telefonleverandørenes).
+ * Registerdekningen svarer for enhver referanse og kan derfor ikke brukes til å finne utfallene; hva en frys STOPPER leses alltid av den innpakkede `connector_ids_for`.
+ */
+export function callableRefs(def: ToolDefinition): readonly string[] {
+  if (def.credential_ref_resolver === undefined) return [def.credential_ref];
+  const declared = def.declared_connector_ids_for ?? def.connector_ids_for;
+  return RESOLVABLE_REFS.filter((ref) => (declared?.(ref) ?? []).length > 0 && (def.tool_id !== "telephony" || PHONE_REFS.has(ref)));
+}
 
 /**
  * Lagrede frys-rader som fortsatt stopper en handling for connectoren når `removed` er opphevet. Leses av det gatewayen håndhever (`tool_id` og `connector_ids_for` for referansen handlingen bruker), så delte
- * verktøy-rader (`finance`, `comms`) er med uten å være nevnt noe sted. En definisjon med resolver får referansen først ved kallet: kun referanser den SELV erklærer en tilkobling for er mulige utfall
- * (registerdekningen svarer for enhver referanse og ville gitt hver tilkobling dens rader).
+ * verktøy-rader (`finance`, `comms`) er med uten å være nevnt noe sted. En definisjon med resolver får referansen først ved kallet: mulige utfall gir `callableRefs`.
  */
 function rowsStillStopping(connector: ConnectorDefinition, defs: readonly ToolDefinition[], stored: Iterable<string>, removed: ReadonlySet<string>): string[] {
   const stopping = new Set<string>();
   for (const def of defs) {
-    const declared = def.declared_connector_ids_for ?? def.connector_ids_for;
-    const refs = def.credential_ref_resolver === undefined ? [def.credential_ref] : RESOLVABLE_REFS.filter((ref) => (declared?.(ref) ?? []).length > 0);
-    for (const ref of refs) {
+    for (const ref of callableRefs(def)) {
       const ids = def.connector_ids_for?.(ref) ?? [];
       if (ids.includes(connector.id)) for (const id of [def.tool_id, ...ids]) for (const row of freezeTargetsStopping(id)) stopping.add(row);
     }

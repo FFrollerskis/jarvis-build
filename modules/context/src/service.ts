@@ -3,17 +3,18 @@ import type pg from "pg";
 import type { MemorySpace } from "@jarvis/contracts";
 import { writeAudit } from "@jarvis/core";
 import { withMemoryTransaction } from "@jarvis/memory";
+import { ContextReader, mapContextRow } from "./read.ts";
 import {
   CONTEXT_VALUE_SCHEMAS,
   type ContextDimension,
-  type ContextDimensionSnapshot,
-  type ContextObservationRow,
   type DeviceContextValue,
   type MeetingContextValue,
   type PersonContextSnapshot,
   type RecordObservationInput,
   type RecordObservationResult
 } from "./types.ts";
+
+export { DEFAULT_MAX_AGE_MS } from "./read.ts";
 
 /** Kastes naar `value` ikke matcher den zod-valideringen dimensjonen krever - se `types.ts`. */
 export class InvalidContextObservationValueError extends Error {
@@ -24,42 +25,6 @@ export class InvalidContextObservationValueError extends Error {
     super(`invalid_context_observation_value:${dimension}: ${(validationError as Error)?.message ?? String(validationError)}`);
     this.name = "InvalidContextObservationValueError";
   }
-}
-
-/**
- * Ferskhets-vinduer per dimensjon (millisekunder) - `getCurrentContext()`
- * flagger en observasjon `stale: true` naar `now - observed_at` overstiger
- * dette. Ulike dimensjoner blir foreldet i ulikt tempo av natur (§ i
- * byggeordren): et møte har en kort, naturlig levetid og maa re-avledes
- * ofte; et sted endrer seg sjeldnere. Konfigurerbart per instans (se
- * konstruktøren) - disse er BEVISST dokumenterte, fornuftige defaults, ikke
- * en paastand om en "riktig" universell verdi.
- */
-export const DEFAULT_MAX_AGE_MS: Record<ContextDimension, number> = {
-  place: 60 * 60_000, // 1 time - sted endres sjelden brått
-  device: 15 * 60_000, // 15 min - "aktiv enhet" regnes gyldig en kort stund etter siste signal
-  meeting: 5 * 60_000, // 5 min - møtestatus maa re-avledes ofte (kort levetid per natur, se types.ts)
-  activity: 30 * 60_000
-};
-
-const ALL_DIMENSIONS: readonly ContextDimension[] = ["place", "device", "meeting", "activity"];
-
-function mapRow(row: Record<string, unknown>): ContextObservationRow {
-  return {
-    observation_id: row["observation_id"] as string,
-    tenant_id: row["tenant_id"] as string,
-    person_id: row["person_id"] as string,
-    memory_space_id: row["memory_space_id"] as string,
-    dimension: row["dimension"] as ContextDimension,
-    value: row["value"] as Record<string, unknown>,
-    basis: row["basis"] as ContextObservationRow["basis"],
-    source_type: row["source_type"] as string,
-    source_instance_id: (row["source_instance_id"] as string | null) ?? null,
-    confidence: (row["confidence"] as number | null) ?? null,
-    observed_at: new Date(row["observed_at"] as string).toISOString(),
-    created_at: new Date(row["created_at"] as string).toISOString(),
-    updated_at: new Date(row["updated_at"] as string).toISOString()
-  };
 }
 
 /**
@@ -80,13 +45,14 @@ function mapRow(row: Record<string, unknown>): ContextObservationRow {
  * byggeordrens rapportpunkt 6, TODO).
  */
 export class ContextEngine {
-  private readonly maxAgeMs: Record<ContextDimension, number>;
+  /** Lesningen (med retrieval-vakten) bor i `read.ts`, så en leser uten skrivevei kan bruke den alene. */
+  private readonly reader: ContextReader;
 
   constructor(
     private readonly pool: pg.Pool,
     maxAgeOverrides: Partial<Record<ContextDimension, number>> = {}
   ) {
-    this.maxAgeMs = { ...DEFAULT_MAX_AGE_MS, ...maxAgeOverrides };
+    this.reader = new ContextReader(pool, { maxAgeMs: maxAgeOverrides });
   }
 
   async recordObservation(input: RecordObservationInput): Promise<RecordObservationResult> {
@@ -208,43 +174,7 @@ export class ContextEngine {
    * observasjon i det hele tatt gir `null` (ikke en fabrikkert default-verdi).
    */
   async getCurrentContext(tenantId: string, personId: string, memorySpace: MemorySpace): Promise<PersonContextSnapshot> {
-    return withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
-      const { rows } = await client.query(
-        `SELECT * FROM context_observations WHERE tenant_id = $1 AND person_id = $2 AND memory_space_id = $3`,
-        [tenantId, personId, memorySpace]
-      );
-      const byDimension = new Map<ContextDimension, ContextObservationRow>();
-      for (const raw of rows as Array<Record<string, unknown>>) {
-        const mapped = mapRow(raw);
-        byDimension.set(mapped.dimension, mapped);
-      }
-      const now = Date.now();
-      const dimensions = {} as Record<ContextDimension, ContextDimensionSnapshot | null>;
-      for (const dimension of ALL_DIMENSIONS) {
-        const row = byDimension.get(dimension);
-        if (!row) {
-          dimensions[dimension] = null;
-          continue;
-        }
-        const ageMs = now - new Date(row.observed_at).getTime();
-        dimensions[dimension] = {
-          value: row.value,
-          basis: row.basis,
-          source_type: row.source_type,
-          source_instance_id: row.source_instance_id,
-          confidence: row.confidence,
-          observed_at: row.observed_at,
-          stale: ageMs > this.maxAgeMs[dimension]
-        };
-      }
-      return {
-        tenant_id: tenantId,
-        person_id: personId,
-        memory_space_id: memorySpace,
-        generated_at: new Date(now).toISOString(),
-        dimensions
-      };
-    });
+    return this.reader.current(tenantId, personId, memorySpace);
   }
 
   /**
@@ -289,7 +219,7 @@ export class ContextEngine {
           payload: { dimension: input.dimension, source_type: input.source_type }
         }
       );
-      return { applied: false, reason: "deterministic_precedence", observation: mapRow(current.rows[0] as Record<string, unknown>) };
+      return { applied: false, reason: "deterministic_precedence", observation: mapContextRow(current.rows[0] as Record<string, unknown>) };
     }
 
     const observedAt = input.observed_at ?? new Date().toISOString();
@@ -333,6 +263,6 @@ export class ContextEngine {
         payload: { dimension: input.dimension, basis: input.basis, source_type: input.source_type }
       }
     );
-    return { applied: true, observation: mapRow(rows[0] as Record<string, unknown>) };
+    return { applied: true, observation: mapContextRow(rows[0] as Record<string, unknown>) };
   }
 }

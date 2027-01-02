@@ -15,7 +15,7 @@ og kunnskapssynken i workeren (`knowledge-sync-runner`) hoppes over med bremsen 
 
 | Del | Kapabilitet | Status | Merknad |
 |---|---|---|---|
-| Register | `config/security/kill-switch-routes.json`: HVER skrive-rute (POST/PUT/PATCH/DELETE) og HVER planlagt kjøring i api-prosessen og i worker-containeren med nøyaktig én klasse | WIRED | 147 ruter, 57 jobber; leses og valideres ved oppstart (ugyldig/manglende fil stopper oppstarten: `kill_switch_register_invalid`) |
+| Register | `config/security/kill-switch-routes.json`: HVER skrive-rute (POST/PUT/PATCH/DELETE) og HVER planlagt kjøring i api-prosessen og i worker-containeren med nøyaktig én klasse | WIRED | 149 ruter, 57 jobber; leses og valideres ved oppstart (ugyldig/manglende fil stopper oppstarten: `kill_switch_register_invalid`) |
 | Rutebrems | `effect`-ruter avvises med 503 FØR noe skrives eller køes; `config`-ruter virker og bærer `kill_switch` i svaret; `stop`-ruter virker alltid | WIRED | `apps/api/src/kill-switch-brake.ts`, krokene i `apps/api/src/server.ts` (`resolveFromGrant` og dev-ruten `/worker/tick`) |
 | Fail closed | bryteren kan ikke leses (feil, ugyldig svar, intet svar innen fristen på 3 sekunder) eller er ikke koblet inn: `effect` nektes (`kill_switch_unreadable`), planlagte `effect`-kjøringer hoppes over | WIRED | tvil er alltid `effect`; en skrive-rute som mangler i registeret behandles som `effect`. Fristen (`BRAKE_READ_TIMEOUT_MS`) er en fast konstant uten miljøvariabel. Avslaget kommer etter lesefristen (3 s) pluss høyst revisjonsfristen (`BRAKE_AUDIT_DEADLINE_MS`, 2 s; også en fast konstant uten miljøvariabel), altså høyst ca. 5 s, uansett om poolen er mettet (`SECFIX4b`): revisjonsraden for avslaget er best-effort og kan utebli (logglinjen `effect_route_audit_deadline_missed`; skrivingen går videre i bakgrunnen og raden kan komme sent); fail closed gjelder uansett (ingen bivirkning, 503). En planlagt kjøring venter høyst lesefristen på lesingen |
 | Planlagte kjøringer i api-prosessen og worker-containeren | `effect`-kjøringene hoppes over med logglinjen `sweep_skipped_kill_switch` | WIRED | `underBrake` (og `underBrakeDaily` for de daglige jobbene) i `apps/api/src/main.ts`, `apps/api/src/comms-wiring.ts` (svar-sveipet), `executiveDrainTick` i `apps/api/src/kill-switch-brake.ts` (dreneringen, startet fra `main.ts` og fra `worker-main.ts`) og `shouldRun` på kunnskapssynken (`worker-main.ts`) |
@@ -66,9 +66,9 @@ Registeret er fasit (`config/security/kill-switch-routes.json`, `why` per rute).
 De seks familieutvidende rutene avvises i den GENERELLE rutekroken (etter at grantet er verifisert, FØR trinn-opp-kravet og domenelogikken i håndtereren): en autentisert sesjon uten steg-opp får derfor 503 med bremsen på og 403 `step_up_required` med bremsen av (samme avveining som for en ikke-eier, se §7).
 Det som REDUSERER tilgang virker alltid med bremsen på (`stop`, §3.3): tilbakekalle deling og delegering, trekke tilbake eller avslå en invitasjon, fjerne et medlem, forlate kretsen.
 
-### 3.2 `config` (20): virker, svaret bærer `kill_switch`
+### 3.2 `config` (21): virker, svaret bærer `kill_switch`
 
-`/owner/business-tenants`, `/owner/identity-links`, `/incidents/create`, `/incidents/evidence/add`, `/incidents/diagnosis/create`, `/vision/cameras/register`, `/vision/cameras/update`, `/vision/retention/set`,
+`/owner/business-tenants`, `/owner/identity-links`, `/owner/identity-profile/write` (WP-JX6a: eieren lagrer eller ruller tilbake identitetsprofilen; finnes kun med `JARVIS_IDENTITY_PROFILE=on`), `/incidents/create`, `/incidents/evidence/add`, `/incidents/diagnosis/create`, `/vision/cameras/register`, `/vision/cameras/update`, `/vision/retention/set`,
 `/situations/signals/subscriptions/subscribe`, `/situations/signals/subscriptions/set-enabled`, `/situations/signals/quiet-bypass`, `/situations/signals/feedback`, `/situations/signals/rule-tuning/reset`,
 `/tool-ledger/resolve`, `/personal/health/ingest`, `/personal/family/list/create`, `/personal/family/list/item/add`, `/personal/family/list/item/done`, `/personal/family/event/create`, `/empire/tier`.
 
@@ -105,14 +105,14 @@ Innrullering av en ny enhet står i klassen `exempt` (§3.4) og virker også med
 
 Telefoni (WP-JX5a, DORMANT bak `JARVIS_TELEPHONY`, kun falsk leverandør): `/webhooks/telephony/events` er IKKE `inbound` fordi svaret styrer samtalen, så bremsen endrer svaret (med bryteren på eller ulesbar: ingen automatisk dialog og ingen overføring, kun inntak, tilbakeringing og nødnumre). `/telephony/action` går via `ToolGateway` og `PolicyGateway`; oppringing leser i tillegg bremsen rett før køuttak og rett før leverandørkallet (`docs/runbooks/WPJX5A_TELEPHONY.md`).
 
-### 3.7 `read` (52): uberørt
+### 3.7 `read` (53): uberørt
 
 `/chat/jobs`, `/brief`, `/executive/query`, `/control/centers`, `/control/center`, `/runrate/query`, `/evals/query`, `/value/query`, `/infra/overview`, `/governance/query`, `/comms/preview`, `/incidents/get`, `/incidents/list`,
 `/incidents/correlate`, `/incidents/correlate/db`, `/incidents/diagnosis/list`, `/infra/execution/get`, `/infra/cloud/read`, `/growth/read`, `/growth/writes/list`, `/observability/docker/status`, `/infra/status`,
 `/vision/cameras/list`, `/vision/status`, `/vision/last-seen`, `/vision/inventory`, `/vision/retention/get`, `/owner/surfaces`, `/situations/signals/subscriptions/list`, `/situations/signals/status`, `/situations/signals/log`,
 `/situations/signals/assessments`, `/situations/signals/simulate`, `/situations/signals/rule-tuning`, `/tool-ledger/queue`, `/personal/actions/preview`, `/personal/actions/read`, `/personal/actions/list`,
 `/personal/finance/read`, `/personal/family/topology`, `/personal/family/circle`, `/personal/family/invitations`, `/personal/family/shares`, `/personal/family/shared/read`, `/personal/family/delegations`,
-`/personal/family/lists`, `/personal/family/list/items`, `/personal/family/events`, `/personal/dav/collections`, `/voice/session/validate`, `/owner/experience-ledger`, `/owner/knowledge-gaps`.
+`/personal/family/lists`, `/personal/family/list/items`, `/personal/family/events`, `/personal/dav/collections`, `/voice/session/validate`, `/owner/experience-ledger`, `/owner/identity-profile`, `/owner/knowledge-gaps`.
 
 ## 4. Planlagte kjøringer i api-prosessen og worker-containeren (57)
 

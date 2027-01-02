@@ -105,6 +105,11 @@ function ownEntry(table: Readonly<Record<string, string>>, key: string): string 
   return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
 }
 
+/** `IKKE`-merkingen tilbakekallingssvaret gir refen (`undefined` = ingen kjent lesevei går utenom). Selvdiagnosen leser samme oppslag, så den aldri sier mer enn svaret. */
+export function unreachedByRevocation(ref: string): string | undefined {
+  return ownEntry(PARTLY_ENFORCED, ref) ?? ownEntry(GROUP_ONLY, ref);
+}
+
 function allKnownRefs(deps: OwnerControlTargetCatalog, registry: readonly ConnectorDefinition[]): string[] {
   return [
     ...registry.flatMap((c) => [...c.credential_refs, ...(c.optional_credential_refs ?? [])]),
@@ -188,7 +193,7 @@ export function createRevokeTargetResolver(deps: OwnerControlTargetCatalog): (re
     if (connectorRefGroup("JARVIS_GITHUB_TOKEN", registry).includes(ref)) enforcedBy.add("coding_job_git");
     if (ref === BUSINESS_INTERNAL_CREDENTIAL_REF) enforcedBy.add("tool_gateway"); // egen intern fellesref: tilbakekall virker, men selvgjenoppretting er unntatt (D-166)
     if (enforcedBy.size === 0) return { ok: false, code: `unknown_revoke_ref:${echoName(ref, "ref", 40)}` };
-    const partly = ownEntry(PARTLY_ENFORCED, ref) ?? groupOnly;
+    const partly = unreachedByRevocation(ref);
     return { ok: true, enforced_by: [...enforcedBy, ...(partly !== undefined ? [`IKKE:${partly}`] : [])] };
   };
 }

@@ -142,7 +142,7 @@
       "title": "Samtalegraf og kontekstbygging (conversation-graph, context, ContextBuilder, MessageStore)",
       "owner_wp": "WP-MC8b",
       "status": "PARTIAL",
-      "wiring": "WIRED i produksjonskoden uten flagg: RetrievalGuard sitter i alle lesningene i ConversationGraphService og i ContextBuilder.build (åpne oppgaver); tre lesestier er PARTIAL (se gaps).",
+      "wiring": "WIRED i produksjonskoden uten flagg: RetrievalGuard sitter i alle lesningene i ConversationGraphService, i ContextBuilder.build (åpne oppgaver) og i context_observations-lesingen (ContextReader, WP-JX6a); to lesestier er PARTIAL (se gaps).",
       "proof": "Ærlig RLS som runtime-rollen mot ekte Postgres (org A og B begge retninger, også med IDENTISK e-post, telefon og kilde-id i begge tenanter, med den andres identitets-id, i feil rom og med feil eller manglende tenant); simulert ødelagt RLS der en lenke som peker på en annen tenants identitet og en lesing uten romfilter fjernes FØR retur; skriptet pool der hver lesing får fremmede rader; feil kontekst (connection med feil tenant) der kun vakten står mellom A og B. En TRIPWIRE-test fester hullet i MessageStore.history.",
       "tests": [
         "apps/api/test/mc8b-isolation-flow.test.ts",
@@ -150,7 +150,8 @@
         "modules/conversation-graph/test/mc8b-conversation-retrieval-legs.test.ts",
         "modules/core/test/mc8b-context-retrieval-isolation.test.ts",
         "modules/core/test/mc8b-retrieval-guard.test.ts",
-        "modules/core/test/mc8b-retrieval-register.test.ts"
+        "modules/core/test/mc8b-retrieval-register.test.ts",
+        "modules/context/test/wpjx6a-user-presence.test.ts"
       ],
       "registers": ["config/security/retrieval-register.json"],
       "retrieval": {
@@ -162,7 +163,6 @@
       },
       "gaps": [
         { "ref": "core:MessageStore.history", "text": "Sesjonshistorikken leses på sesjons-id uten tenant-betingelse, og raden bærer ingen tenant-kolonne; kun RLS holder. SQL-teksten er pinnet som flagg-AV-paritet mot main av en eldre test.", "followup": "Oppdater det pinnede grunnlaget (eierbeslutning) og koble RetrievalGuard med tenant i SELECT; snu TRIPWIRE-testen." },
-        { "ref": "context:ContextEngine.getCurrentContext", "text": "Observasjonsraden hentes med eksplisitt tenant-, person- og romfilter, men valideres ikke før retur.", "followup": "Koble RetrievalGuard på context_observations-lesingen." },
         { "ref": "context:FamilyService.reads", "text": "De ni familielesingene filtrerer på tenant (og person- og rolleautorisasjon håndheves i kode), men radene valideres ikke. Familiekretsen er innen EN tenant.", "followup": "Egen liten arbeidspakke: koble RetrievalGuard på lesingene." }
       ],
       "limits": [
@@ -378,12 +378,12 @@
       "title": "Lesestier i øvrige domenemoduler (forretning, økonomi, vekst, kontrakter, support m.fl.)",
       "owner_wp": "WP-MC8b",
       "status": "NOT_BUILT",
-      "wiring": "NOT_BUILT som applikasjonslag: databasens RLS og romspolicy (db_escape) er eneste lag; RetrievalGuard er bare koblet i modulene som står i retrieval-registeret (herunder forpliktelsesmotorens tre lesinger, WP-JX3a, og telefonilagerets ni lesinger, WP-JX5a; motoren er BUILT_UNWIRED og telefonien DORMANT).",
+      "wiring": "NOT_BUILT som applikasjonslag: databasens RLS og romspolicy (db_escape) er eneste lag; RetrievalGuard er bare koblet i modulene som står i retrieval-registeret (herunder forpliktelsesmotorens tre lesinger, WP-JX3a, telefonilagerets ni lesinger, WP-JX5a, og identitetsprofilens tre lesinger, WP-JX6a; motoren er BUILT_UNWIRED, telefonien og profilen DORMANT).",
       "proof": "Ingen på applikasjonslaget: lesestiene i modulene utenfor retrieval-registeret har ikke en før-retur-validator. Databaselaget er bevist av db_escape.",
       "tests": [],
       "registers": ["config/security/retrieval-register.json"],
       "retrieval": {
-        "entry_id_prefixes": ["app:chat-jobs.", "app:evolution-source.", "commitments:", "telephony:"],
+        "entry_id_prefixes": ["app:chat-jobs.", "app:evolution-source.", "app:IdentityProfileStore.", "commitments:", "telephony:"],
         "scan_paths": ["apps/api/src", "modules/erasure/src", "modules/commitments/src", "modules/telephony/src"]
       },
       "gaps": [

@@ -396,16 +396,14 @@
       "tests": ["modules/core/test/mc8b-context-retrieval-isolation.test.ts"]
     },
     {
-      "id": "context:ContextEngine.getCurrentContext",
+      "id": "context:ContextReader.current",
       "kind": "context",
-      "file": "modules/context/src/service.ts",
-      "symbols": ["ContextEngine.getCurrentContext"],
-      "guard_entries": [],
+      "file": "modules/context/src/read.ts",
+      "symbols": ["ContextReader.current"],
+      "guard_entries": ["context:ContextReader.current"],
       "scope": ["tenant", "space", "person"],
-      "status": "PARTIAL",
-      "reason": "EXPLICIT_SQL_ONLY: observasjonsraden hentes med eksplisitt tenant/person/space-filter (+ RLS), men valideres ikke foer retur.",
-      "followup": "Koble RetrievalGuard paa context_observations-lesingen.",
-      "tests": []
+      "status": "WIRED",
+      "tests": ["modules/context/test/wpjx6a-user-presence.test.ts"]
     },
     {
       "id": "context:FamilyService.reads",
@@ -647,9 +645,51 @@
       "scope": ["tenant", "space"],
       "status": "WIRED",
       "tests": ["modules/telephony/test/wpjx5a-retrieval-isolation.test.ts"]
+    },
+    {
+      "id": "app:IdentityProfileStore.active",
+      "kind": "service",
+      "file": "apps/api/src/identity-profile-store.ts",
+      "symbols": ["IdentityProfileStore.active"],
+      "guard_entries": ["app:IdentityProfileStore.active"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["apps/api/test/wpjx6a-identity-profile-store.test.ts"]
+    },
+    {
+      "id": "app:IdentityProfileStore.history",
+      "kind": "service",
+      "file": "apps/api/src/identity-profile-store.ts",
+      "symbols": ["IdentityProfileStore.history"],
+      "guard_entries": ["app:IdentityProfileStore.history"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["apps/api/test/wpjx6a-identity-profile-store.test.ts"]
+    },
+    {
+      "id": "app:IdentityProfileStore.rollback",
+      "kind": "service",
+      "file": "apps/api/src/identity-profile-store.ts",
+      "symbols": ["IdentityProfileStore.rollback"],
+      "guard_entries": ["app:IdentityProfileStore.rollback"],
+      "scope": ["tenant", "space"],
+      "status": "WIRED",
+      "tests": ["apps/api/test/wpjx6a-identity-profile-store.test.ts"]
     }
   ],
   "allowlist": [
+    {
+      "file": "apps/api/src/identity-profile-store.ts",
+      "reason_code": "AGGREGATE_OR_OPERATIONAL",
+      "justification": "WP-JX6a: skrivestiens eneste egne lesing er to versjonsnummer (aktiv og siste) i tenantens profil, under laas; aldri innhold, aldri til en kaller utover version_conflict.",
+      "symbols": ["IdentityProfileStore.write"]
+    },
+    {
+      "file": "apps/api/src/identity-presence-wiring.ts",
+      "reason_code": "SCHEMA_PROBE",
+      "justification": "WP-JX6a: LIMIT 0-probe av migrasjon 225 ved oppstart naar JARVIS_IDENTITY_PROFILE er paa; ingen rader leses.",
+      "symbols": ["buildIdentityPresenceWiring"]
+    },
     {
       "file": "modules/memory/src/memory-writer.ts",
       "reason_code": "WRITE_PATH",

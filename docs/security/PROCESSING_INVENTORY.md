@@ -271,7 +271,7 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **Memory space/tenant:** health/home/personal (alle tabeller tenant-skopet med FORCE RLS unntatt dokumenterte globale: `scheduler_state`, `capabilities`, `evolution_change_ledger`, `self_modification_requests`, `github_rate_limit_state`, `telegram_poll_state`)
 - **Datakategori:** Lokasjon og helsedata (særlige kategorier; helse alltid isolert og lokal behandling) - UA8-DPIA. Utvidet (migrasjon 128): hvilepuls, HRV (SDNN), oksygenmetning, respirasjonsfrekvens, aktiv energi og treningsminutter i tillegg til puls, skritt, søvn og vekt. Hver prøve bærer en ekstern prøve-id (HealthKits `uuid`, en pseudonym kilde-peker som gir idempotent inntak) og kilde-pekeren `apple_health` + enhet; aldri rå leverandørnyttelast.
 - **Retensjon:** Retensjonspolicy-tabellene er fail-closed; ingen produsenter koblet i produksjon. Inntaket er fail-closed uten eier-konfigurert oppbevaringstid, tar ikke inn prøver som allerede er utløpt, og fjerner prøver appen melder slettet i HealthKit.
-- **Eksterne mottakere:** Ingen (lokalt). Helsedata er begrenset (SECRET_RESTRICTED): ingen modell, prompt, logg eller verktøy ser dem; revisjonen av et inntak har kun antall og metrikktyper. Transportveien fra telefonen til API-et er eierens egen nettvei - en tredjeparts relé ville vært en databehandler og krever at DPIA-en oppdateres FØR bruk (åpent eierspørsmål).
+- **Eksterne mottakere:** Ingen (lokalt). Helsedata er begrenset (SECRET_RESTRICTED): ingen modell, prompt, logg eller verktøy ser dem; revisjonen av et inntak har kun antall og metrikktyper. Transportveien fra telefonen til API-et er eierens egen nettvei - en tredjeparts relé ville vært en databehandler og krever at DPIA-en oppdateres FØR bruk (åpent eierspørsmål). Sted-, møte- og aktivitetssignaler i `context_observations` leses av tilstedeværelsen i eierens selvdiagnose (WP-JX6a, DORMANT bak `JARVIS_PRESENCE=on`): kun til eieren på egne kanaler og til lokale modeller, aldri til sky, ukjent modell eller tredjepartskanal.
 - **Tabeller:** `context_observations`, `health_metric_observations`, `health_retention_policies`, `location_observations`, `location_retention_policies`, `location_zone_visits`, `location_zones`, `rooms`, `sites`
 
 ### Syn og fysisk verden
@@ -409,6 +409,16 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **Retensjon:** Historikken (`entity_security_tier_events`) er append-only for alle roller og slettes aldri av noe løp (APPEND_ONLY_EVIDENCE i erasure-registeret; tabellen har FK mot `tenants` uten `ON DELETE CASCADE`). `entity_security_tiers` er en strukturrad (IDENTITY_SCAFFOLD), består så lenge virksomheten finnes og kan ellers ikke slettes.
 - **Eksterne mottakere:** Ingen. Ingen modellflate og intet verktøy leser eller skriver tabellene; lesevisningen i kontrollsenteret gis aldri til skymodell.
 - **Tabeller:** `entity_security_tier_events`, `entity_security_tiers`
+
+### Identitets- og oppdragsprofilen (WP-JX6a, migrasjon 225; DORMANT bak `JARVIS_IDENTITY_PROFILE=on`, `NOT VERIFIED`)
+
+- **Formål:** Eierens egen, versjonerte beskrivelse av hvem Jarvis er (navn, rolle, oppdrag, verdier, arbeidsmåte). Teksten er DATA: ingen policy, tillatelse, ruting, verktøyvalg eller systemprompt leser den. Eneste leser er eierens selvdiagnose, der navn, rolle og oppdrag står merket som eierskrevet tekst.
+- **Memory space/tenant:** alltid rommet `personal`; tenant-skopet med FORCE RLS (tenant + RESTRICTIVE memory space), klassifisert ORG_OWNED; append-only (en ny versjon og en tilbakerulling er nye rader).
+- **Datakategori:** Eierskrevet fritekst som kan inneholde personopplysninger eieren selv skriver. Hemmeligheter avvises ved skriving (ingen redigert lagring). I tillegg: forfatterens person-id, økt-id, kilde og tidspunkt. Revisjonsraden bærer kun versjonsnummer, aldri teksten.
+- **Retensjon:** Til sletting. Sletting av rommet `personal`, personen (egne versjoner) og tenanten fjerner radene (sletteplanen); ingen automatisk utløp.
+- **Eksterne mottakere:** Ingen. Verken profilen eller tilstedeværelsen går til en sky- eller ukjent modell eller til en tredjepartskanal (Telegram, meldingsplattformer, tale, klokke): selvdiagnosen leser dem bare når kanalen viser beskyttede data (web, skrivebord, API, mobil) OG kallet ikke betjenes av en skymodell (eierens egne ruter og lokale modeller). Et svar som gjengir en profil eller kjent sted, møte, aktivitet, rom eller anlegg lagres `restricted` (med jobbkilden, så merket også leses uten `JARVIS_RESTRICTED_CONTEXT_GUARD`) og følger derfor ikke historikken til skyen.
+- **DPIA-trigger (§3):** ingen treffes (ingen særlige kategorier kreves eller behandles automatisert).
+- **Tabeller:** `identity_profile_versions`
 
 ### Kunnskapshull: hva Jarvis mangler kunnskap om (WP-JX7a, migrasjon 224; DORMANT bak `JARVIS_KNOWLEDGE_GAP=on`, `NOT VERIFIED`)
 

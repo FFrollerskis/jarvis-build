@@ -17,12 +17,14 @@
   "last_verified": null,
   "evidence_ref": null,
   "contract": {
-    "version": "0.5.1",
+    "version": "0.6.1",
     "schema_version": null,
     "files": [
+      "apps/api/src/self-model-connectors.ts",
       "apps/api/src/self-model-readers.ts",
       "apps/api/src/slo-extended-source.ts",
       "apps/api/src/slo-source.ts",
+      "modules/executive/src/self-model/capability-claims.ts",
       "modules/executive/src/self-model/confidence-gate.ts",
       "modules/executive/src/self-model/diagnosis.ts",
       "modules/executive/src/self-model/index.ts",
@@ -38,10 +40,11 @@
       "modules/executive/src/slo/report.ts",
       "modules/executive/src/slo/types.ts"
     ],
-    "fingerprint": "sha256:387506a3cea8fc9bdb0c9fd980a5871920cc2ad36457e57c7bd314ca16cb6c9d",
-    "changed_at": "2027-01-01T16:48:40.065Z"
+    "fingerprint": "sha256:c8269d73a7235d555a5024203fef5c7e9fa7346dd7c4d3add7512fa1ff58b91c",
+    "changed_at": "2027-01-01T19:38:25.643Z"
   },
   "code_paths": [
+    "apps/api/src/self-model-connectors.ts",
     "apps/api/src/self-model-readers.ts",
     "apps/api/src/slo-extended-source.ts",
     "apps/api/src/slo-source.ts",

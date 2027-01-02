@@ -6,7 +6,7 @@ import { PASTED_INPUT_REASON, PASTED_TAINT_SOURCE } from "./pasted-content.ts";
 import { ownerSupport } from "@jarvis/memory";
 import { asShownOnCard, decideTaintedRead } from "./read-egress.ts";
 import type { JobContract, JsonValue, MemorySpace } from "@jarvis/contracts";
-import { bulkContentKeys, describeBoundCall, turnIsClean } from "@jarvis/core";
+import { bulkContentKeys, clipUtf16Safe, describeBoundCall, turnIsClean } from "@jarvis/core";
 import { SURFACE_TOOL_GRANTS, requiresConfirmationWhenTainted, scopeFieldsOf, type ToolManifest } from "./tool-manifest.ts";
 import { jobMemorySpace, type HistoryOrigin, type TurnContext } from "./turn-context.ts";
 import { CHAT_ACT_TIER_KEYS } from "./chat-act-tier.ts";
@@ -476,6 +476,23 @@ export function describeTaintNote(reasons: ReadonlyArray<string>): { taint_note:
 }
 const taintNoteFor = describeTaintNote;
 
+// Egen grense for den ferdige norske oppsummeringen i en klippet utdata.
+const CLIPPED_SUMMARY_MAX_CHARS = 6000;
+const SUMMARY_CUT = "…[avkortet]";
+
+/**
+ * Utdata over executorens grense blir `{ truncated, preview }`. Har verktøyet levert en ferdig norsk `summary_no` (D-415: det en liten lokal modell videreformidler), beholdes den med egen grense (høyst halve taket), og
+ * preview krympes tilsvarende så totalen ikke vokser. Preview begynner uansett ved starten av utdataen (merket `personal_context` leses derfra).
+ */
+function clippedOutput(output: unknown, serialized: string, max: number): { truncated: true; summary_no?: string; preview: string } {
+  const text = (output as { summary_no?: unknown } | null)?.summary_no;
+  const limit = Math.min(CLIPPED_SUMMARY_MAX_CHARS, Math.floor(max / 2));
+  // For liten grense til at oppsummeringen får plass til merket: kun preview, så taket alltid holder.
+  if (typeof text !== "string" || limit < SUMMARY_CUT.length) return { truncated: true, preview: serialized.slice(0, max) };
+  const summary_no = text.length > limit ? `${clipUtf16Safe(text, limit - SUMMARY_CUT.length)}${SUMMARY_CUT}` : text;
+  return { truncated: true, summary_no, preview: serialized.slice(0, max - summary_no.length) };
+}
+
 export class MeshToolExecutor {
   constructor(
     private readonly toolGateway: ToolGateway,
@@ -735,7 +752,7 @@ export class MeshToolExecutor {
     const serialized = JSON.stringify(output);
     let truncated = false;
     if (serialized && serialized.length > this.maxOutputChars) {
-      output = { truncated: true, preview: serialized.slice(0, this.maxOutputChars) };
+      output = clippedOutput(output, serialized, this.maxOutputChars);
       truncated = true;
     }
     // Del 3: tillit bevares fra verktøydefinisjonen (aldri fra modellen), og ubetrodd output TAINTER turen deterministisk.

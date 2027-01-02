@@ -18,7 +18,8 @@ import { orgRuntimeOrExit } from "./org-runtime-wiring.ts";
 import { aiEgressOrExit } from "./ai-egress-wiring.ts";
 import { createWatchdogIncidentBridge, parseIncidentProducerConfig } from "./incident-producers.ts";
 import { createProviderPauseSourceFromPool } from "./provider-pause.ts";
-import { createModelKeyBlockedCheck } from "./provider-pause.ts";
+import { createModelKeyBlockedCheck, createOwnerControlsService } from "./provider-pause.ts";
+import { connectorStopFacts } from "./self-model-connectors.ts";
 import { poolPing, startWatchdogHeartbeat } from "./watchdog-heartbeat.ts";
 import { PgWorkerRegistry } from "@jarvis/core";
 import { installWorkerRegistryDrain, startWorkerRegistry, workerRegistryConfigOrExit } from "./worker-registry-wiring.ts";
@@ -35,7 +36,7 @@ import {
   INFRA_GATED_TOOL_IDS,
   configuredGithubRepo, githubReposUnlocked,
   configureGoogleOAuthClientSource, createVaultFirstConfigReader, primeGoogleDriveCredentialCheck, revocationAwareSecrets, anyConnectorRefRevoked,
-  googleAccountFromEnv, warnIfGoogleAccountMissing
+  googleAccountFromEnv, warnIfGoogleAccountMissing, ownerStopSnapshotOf
 } from "@jarvis/tool-gateway";
 import { BUSINESS_INTERNAL_CREDENTIAL_REF, BusinessInternalSecretProvider, BusinessService, BusinessTransport, OpenLoopService, ScoringService, parseSupportSlaHours } from "@jarvis/business";
 import { SupportService, SupportTransport } from "@jarvis/support";
@@ -259,6 +260,8 @@ const killSwitch = new KillSwitch(pool, ownerControlAuthority);
 await killSwitch.restore();
 const ownerControls = new OwnerControls(killSwitch, pool, ownerControlAuthority);
 await ownerControls.restore();
+// WP-JX6a: kun lesing - get_capability_status i bakgrunnsjobber presenterer heller ikke stansede handlinger som brukbare.
+const statusControls = createOwnerControlsService(killSwitch, ownerControls);
 // D-104 (UA-5 Production Operations Control Plane v1): SAMME infra-gate-wiring-mønster som apps/api/src/main.ts. D-438 (JARVIS-025): modusen er DELT med
 // api-prosessen via `owner_control_state` og leses LIVE av `PolicyGateway` (en pause via api-ets `/infra/pause` stanser derfor også workeren umiddelbart).
 // Workeren har ingen eier-vendt rute som endrer modusen; autoriteten settes likevel likt, så en varig overgang aldri kan skje uten eier.
@@ -673,7 +676,8 @@ for (const tool of firstWaveTools({
     ...executiveToolDefinitions(new ExecutiveTransport(new ExecutiveService(toolGateway, {
       modelSurface: [...MODEL_SURFACE_ALLOWLIST, ...MODEL_SURFACE_QUARANTINE_WRITES, ...CHAT_READ_TIER, ...CHAT_ACT_TIER],
       // D-437: workeren har snevret miljø (D-434) - «ikke konfigurert» her betyr «ikke synlig for workeren», ikke nødvendigvis «mangler».
-      evaluationCaveat: "Evaluert i worker-prosessen med snevret miljø: connectorer som kun er konfigurert via .env (ikke i hvelvet) vises som ikke konfigurert her selv om API-et har dem. Spør i chat for fullt bilde."
+      evaluationCaveat: "Evaluert i worker-prosessen med snevret miljø: connectorer som kun er konfigurert via .env (ikke i hvelvet) vises som ikke konfigurert her selv om API-et har dem. Spør i chat for fullt bilde.",
+      ownerStop: { snapshot: async () => ownerStopSnapshotOf(await statusControls.getControlState()), connectors: () => connectorStopFacts(toolGateway.list()) }
     }))).filter((d) => d.action === "get_capability_status")
   ]
 })) toolGateway.register(tool);

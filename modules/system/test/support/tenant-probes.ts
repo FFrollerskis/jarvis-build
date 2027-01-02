@@ -191,6 +191,12 @@ export const PROBES: Readonly<Record<string, Probe>> = {
   "/owner/experience-ledger": grant(read({ action: "list" }), read({ action: "stats" }), b((v) => ({ action: "get", experience_id: experienceOf(v) }))),
   "/owner/experience-ledger/forget": grant(b((v) => ({ experience_id: experienceOf(v), confirm: true }), { write: true, global: true })),
   "/owner/identity-links": grant(b((v) => ({ action: "list", target_person: v.personId })), b((v) => ({ action: "preview", target_person: v.personId, subject: "sys-kryss-subject" }))),
+  // WP-JX6a: eierens identitetsprofil (flagget er PÅ kun i testprofilen full). Kun den suverene eieren slipper inn; lagring og tilbakerulling er eierens alene og skal nektes alle andre.
+  "/owner/identity-profile": grant(read({ action: "active" }), read({ action: "history", limit: 100 })),
+  "/owner/identity-profile/write": grant(
+    b(() => ({ action: "save", profile: { name: "kryssprobe", role: "kryssprobe", mission: "kryssprobe" } }), { write: true, global: true }),
+    b(() => ({ action: "rollback", version: 1, confirm: true }), { write: true, global: true })
+  ),
   // WP-JX7a: kunnskapshull (flagget er PÅ kun i testprofilen full). Eierens flate: andre slipper aldri inn, og en avvisning (eierkrav + step-up) kan aldri gi 2xx for dem. Flytene lager ingen hull, så avvisningen bruker en gyldig formet id som ikke finnes.
   "/owner/knowledge-gaps": grant(read(), read({ status: "open", limit: 200 })),
   "/owner/knowledge-gaps/dismiss": grant(b(() => ({ gap_id: `gap_${"0".repeat(32)}` }), { write: true, global: true })),

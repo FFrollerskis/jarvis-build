@@ -85,6 +85,8 @@ describe("D4: bevisene", () => {
       }
     };
     for (const pkg of readdirSync(join(ROOT, "modules"), { withFileTypes: true })) if (pkg.isDirectory() && existsSync(join(ROOT, "modules", pkg.name, "src"))) walk(`modules/${pkg.name}/src`);
+    // WP-JX6a: en direkte skriver kan også stå i API-appen (identitetsprofilens lager); kallsteder der telles og kontrolleres likt.
+    walk("apps/api/src");
     const used = new Set<string>();
     for (const file of files) for (const match of code(file).matchAll(/assertOrgDirectWrite\([^;]*?"([a-z_]+)"\)/g)) used.add(match[1] as string);
     expect([...used].sort()).toEqual([...ORG_DIRECT_WRITE_SOURCES].sort());

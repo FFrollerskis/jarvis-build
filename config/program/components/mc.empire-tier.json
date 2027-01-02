@@ -19,8 +19,8 @@
     "files": [
       "modules/empire-runtime/src/index.ts"
     ],
-    "fingerprint": "sha256:1832551d7c0e3b6ae28703f4669492153b241bd117aa1606a6c2a12643bbaa90",
-    "changed_at": "2027-01-01T11:39:34.282Z"
+    "fingerprint": "sha256:c8d270192cb1b6248df283d365dbab3df45dd22798a7ef36491566ee7be6fe4d",
+    "changed_at": "2027-01-01T15:47:48.483Z"
   },
   "code_paths": [
     "apps/api/src/control-center/empire-tier.ts",

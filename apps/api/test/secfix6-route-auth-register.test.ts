@@ -47,8 +47,9 @@ describe("R8b register: form og dekning", () => {
     // WP-CI1a: +`/owner/experience-ledger` (eier: kun lesing) og `.../forget` (eier+step-up).
     // WP-JX5a: +`/webhooks/telephony/events` (anonym: leverandørsignert) og `/telephony/action` (eier+step-up). Samlet: anonym 19, eier 38, eier+step-up 37.
     // WP-JX7a: +`/owner/knowledge-gaps` (eier: kun lesing) og `.../dismiss` (eier+step-up). Samlet: eier 39, eier+step-up 38.
-    // WP-MCE1: +`/empire/tier` (eier: les og avstem) og `/empire/tier/change` (eier+step-up; klasse D i tjenesten). Samlet: eier 40, eier+step-up 39.
-    expect(counts).toEqual({ "anonym": 19, "grant": 49, "eier": 40, "eier+step-up": 39 });
+    // WP-JX6a: +`/owner/identity-profile` (eier: kun lesing) og `.../write` (eier+step-up). Samlet: eier 40, eier+step-up 39.
+    // WP-MCE1: +`/empire/tier` (eier: les og avstem) og `/empire/tier/change` (eier+step-up; klasse D i tjenesten). Samlet: eier 41, eier+step-up 40.
+    expect(counts).toEqual({ "anonym": 19, "grant": 49, "eier": 41, "eier+step-up": 40 });
   });
 });
 
@@ -227,6 +228,17 @@ describe("R8b øvrige moduler: markører i koden", () => {
     expect(text).toMatch(/if \(forgetting\) \{\s*const stepUp = h\.stepUp\(identity, "experience_ledger_forget"\);/);
     expect(text.indexOf("h.requireOwner(identity")).toBeLessThan(text.indexOf("h.stepUp(identity"));
     expect(text.indexOf("h.stepUp(identity")).toBeLessThan(text.indexOf("deps.forget("));
+  });
+
+  it("/owner/identity-profile: eier for lesing; skriving har i tillegg step-up, og eierporten kommer først", () => {
+    expect(claimOf("POST /owner/identity-profile")).toBe("eier");
+    expect(claimOf("POST /owner/identity-profile/write")).toBe("eier+step-up");
+    const text = code("apps/api/src/identity-profile-routes.ts");
+    expect(text).toMatch(/if \(!\(await h\.requireOwner\(identity, \{ tool_id: IDENTITY_PROFILE_TOOL_ID, action: label \}\)\)\) return true;/);
+    expect(text).toMatch(/if \(writing\) \{\s*const stepUp = h\.stepUp\(identity, `identity_profile_\$\{label\}`\);/);
+    expect(text.indexOf("h.requireOwner(identity")).toBeLessThan(text.indexOf("h.stepUp(identity"));
+    expect(text.indexOf("h.stepUp(identity")).toBeLessThan(text.indexOf("deps.save("));
+    expect(text.indexOf("h.stepUp(identity")).toBeLessThan(text.indexOf("deps.rollback("));
   });
 
   it("/empire/tier: eier for les og avstem; endring har i tillegg step-up, eierporten kommer først og tjenesten kalles sist", () => {
