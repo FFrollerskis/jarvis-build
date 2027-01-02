@@ -214,7 +214,7 @@ export class MemoryRetriever {
   }
 
   /**
-   * WP-WIRE1b: relasjonene søket kan følge fra `itemIds`. En relasjon brukes bare når et AKTIVT minne med relasjonens kilde knytter begge entitetene (et glemt, avvist eller omskrevet minne bærer den ikke lenger), og
+   * WP-WIRE1b: relasjonene søket kan følge fra `itemIds`. En relasjon brukes bare når et AKTIVT minne med relasjonens kilde knytter begge entitetene (et glemt eller avvist minne bærer den ikke lenger; et minne skrevet om fra samme kilde beholder entitetskoblingene og kan fortsatt bære den), og
    * utenfor eierens kanaler bare når dette beviset selv kunne vært vist (samme vurdering som direktesøket): et skjult minne påvirker aldri hva en slik kanal får.
    */
   private async backedRelations(client: pg.PoolClient, scope: RetrievalScope, itemIds: readonly string[], restricted: boolean): Promise<string[]> {

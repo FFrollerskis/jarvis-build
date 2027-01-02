@@ -48,6 +48,8 @@ Med `JARVIS_SITUATION_OWNER_TENANT=on` får eierens tenant i rommet `business` s
 
 **Kun informasjon:** kandidatene fra dette steget vurderes uten konfidens og går aldri lenger enn `inform`, så verken sveipet eller hendelsesløperens handlingsrunde kan handle på dem, heller ikke om det finnes en autonomi-binding. (Er tenanten allerede en business-tenant, er ingenting endret.) Hendelsesløperens egne kilder (f.eks. hjemmesignaler med konfidens) har egne nøkler og oppfører seg som før.
 
+**Vær klar over før flagget slås på:** deteksjonen for eierens tenant tar også med bank- og kortavvik. Varselteksten har beløp, motpart eller brukersted og kortnavn og går til Telegram som sitert utdrag, slik som for business-tenantene. Avvikssteget nedenfor utelater beløp.
+
 **Mengde:** høyst 15 løkker får sitt første varsel per kjøring (høyest prioritet først, så eldste frist); resten tas i senere kjøringer. Hendelser og avvik har ikke noe slikt tak. Ett leveringskall sender høyst 15 situasjonsvarsler; med `JARVIS_SITUATION_SIGNALS=on` leverer hendelsesløperen også ventende varsler for eierens tenant (15 per runde, standard hvert 60. sekund), og `telegram.notify` er begrenset til 20 per minutt. En løkke som fortsatt er åpen, varsles på nytt etter `resuppress_hours` (standard 24 timer), som for business-tenantene. Sender sveipet og løperen samme varsel samtidig, teller det andre kallet `in_flight`, ikke som feil (unntak, uendret: varsler om hengende handlinger teller en fersk reservasjon fortsatt som ventende).
 
 Hendelsesløperen (`JARVIS_SITUATION_SIGNALS`, se `WPG4_SITUATION_BRIDGES.md`) betjener som før eierens tenant i `home` og `health` (og `business` for hendelseskilden).
