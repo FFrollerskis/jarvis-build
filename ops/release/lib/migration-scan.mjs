@@ -270,24 +270,35 @@ function closingParen(t, open) {
 /** Bare navn og komma, f.eks. en kolonneliste. */
 const isNameList = (t) => t.every((token) => isName(token) || (token.type === "punct" && token.value === ","));
 
-/** Kall (navn, eventuelt skjemakvalifisert, etterfulgt av «(») til noe annet enn en kjent, bivirkningsfri innebygd funksjon. Et eget funksjonsnavn kaster en innebygd til side. */
+/**
+ * Kall (navn, eventuelt skjemakvalifisert, etterfulgt av «(») til noe annet enn en kjent, bivirkningsfri innebygd funksjon. Et eget funksjonsnavn kaster en innebygd til side.
+ * PostgreSQL leser også `(uttrykk).fn` og `tabell.fn` som `fn(...)` (attributtnotasjon), så et navn etter et punktum som er en kjent funksjon er et kall.
+ */
 function unsafeCalls(t, ctx) {
   const calls = [];
+  const known = (name) => ctx.existing.functions.has(name) || ctx.created.functions.has(name);
   for (let i = 0; i < t.length; i += 1) {
-    if (!isName(t[i]) || isPunct(t, i - 1, ".")) continue;
+    const afterDot = isPunct(t, i - 1, ".");
+    // Resten av en navnekjede er lest fra starten; et navn etter `)` eller `]` starter en egen.
+    if (!isName(t[i]) || (afterDot && isName(t[i - 2]))) continue;
     const parts = [t[i].value];
     let k = i + 1;
     while (isPunct(t, k, ".") && isName(t[k + 1])) {
       parts.push(t[k + 1].value);
       k += 2;
     }
-    if (!isPunct(t, k, "(")) continue;
+    // `::type` (to kolon; ett alene er grensen i en array-utsnitt), `CAST(x AS type)`, `REFERENCES tabell` er ikke kall.
+    const notACall = (isPunct(t, i - 1, ":") && isPunct(t, i - 2, ":")) || w(t, i - 1) === "as" || w(t, i - 1) === "references";
+    if (!isPunct(t, k, "(")) {
+      if (!notACall) calls.push(...(afterDot ? parts : parts.slice(1)).filter(known));
+      continue;
+    }
     const name = parts[parts.length - 1];
     const plain = parts.length === 1 && t[i].type === "word";
-    const own = ctx.existing.functions.has(name) || ctx.created.functions.has(name);
+    const own = known(name);
     if (plain && (SYNTAX_WORDS.has(name) || (!own && (SOFT_SYNTAX_WORDS.has(name) || MODIFIER_TYPES.has(name))))) continue;
-    // `::type(n)`, `CAST(x AS type(n))`, `REFERENCES tabell (kolonne)` og `USING metode (...)` er ikke kall.
-    if (isPunct(t, i - 1, ":") || w(t, i - 1) === "as" || w(t, i - 1) === "references" || (w(t, i - 1) === "using" && INDEX_METHODS.has(name))) continue;
+    // `USING metode (...)` er ikke et kall.
+    if (notACall || (w(t, i - 1) === "using" && INDEX_METHODS.has(name))) continue;
     const builtin = !own && (parts.length === 1 || (parts.length === 2 && parts[0] === "pg_catalog")) && SAFE_FUNCTIONS.has(name);
     if (!builtin) calls.push(parts.join("."));
   }

@@ -164,6 +164,9 @@ describe("brytende setninger avvises", () => {
 
 /** Det migrasjonen KJØRER (ikke bare det den skriver) må være lesbart: kode som skanneren ikke ser, kan slette eller endre data. */
 const FN = "CREATE FUNCTION run_me() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 1; END $$;\n";
+/** En funksjon av én radtype: PostgreSQL kaller den også som `(uttrykk).run_row` og `tabell.run_row`. */
+const ROW_FN = "CREATE FUNCTION run_row(items) RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 1; END $$;\n";
+const ROW_VALUE = "ROW('a','t','x','y')::items";
 
 describe("linjeskift, identifikatorer og kode som kjøres under migreringen", () => {
   const breaking = [
@@ -194,7 +197,17 @@ describe("linjeskift, identifikatorer og kode som kjøres under migreringen", ()
     ["ny kolonne med funksjon i et annet skjema", "ALTER TABLE items ADD COLUMN k timestamptz DEFAULT public.now();", "function_call_during_migration"],
     ["indeks på eksisterende tabell med egen funksjon", `${FN}CREATE INDEX items_f ON items ((run_me()));`, "function_call_during_migration"],
     ["CHECK lagt til på ny tabell etter innsetting", `${FN}CREATE TABLE l (x int);\nINSERT INTO l VALUES (1);\nALTER TABLE l ADD CONSTRAINT l_c CHECK (run_me() > x);`, "function_call_during_migration"],
-    ["domene med funksjon i CHECK", `${FN}CREATE DOMAIN d AS int CHECK (run_me() > VALUE);`, "function_call_during_migration"]
+    ["domene med funksjon i CHECK", `${FN}CREATE DOMAIN d AS int CHECK (run_me() > VALUE);`, "function_call_during_migration"],
+    ["øvre grense i et array-utsnitt er ikke ::type, funksjonen kjøres ved innsetting", `${FN}CREATE TABLE z (x int[]);\nINSERT INTO z VALUES ((ARRAY[1,2])[1:run_me()]);`, "data_or_function_call"],
+    ["øvre grense i et array-utsnitt i en standardverdi på eksisterende tabell", `${FN}ALTER TABLE items ADD COLUMN x int[] DEFAULT ((ARRAY[1,2])[1:run_me()]);`, "function_call_during_migration"],
+    ["utsnitt uten nedre grense", `${FN}ALTER TABLE items ADD COLUMN x int[] DEFAULT ((ARRAY[1,2])[:run_me()]);`, "function_call_during_migration"],
+    ["attributtnotasjon på et uttrykk i INSERT", `${ROW_FN}CREATE TABLE l (x int);\nINSERT INTO l VALUES ((${ROW_VALUE}).run_row);`, "data_or_function_call"],
+    ["attributtnotasjon i en standardverdi på eksisterende tabell", `${ROW_FN}ALTER TABLE items ADD COLUMN x int DEFAULT ((${ROW_VALUE}).run_row);`, "function_call_during_migration"],
+    ["attributtnotasjon i SET DEFAULT på ny tabell", `${ROW_FN}CREATE TABLE m (x int);\nALTER TABLE m ALTER COLUMN x SET DEFAULT (${ROW_VALUE}).run_row;`, "function_call_during_migration"],
+    ["attributtnotasjon etter et array-element", `${ROW_FN}ALTER TABLE items ADD COLUMN x int DEFAULT ((ARRAY[${ROW_VALUE}])[1].run_row);`, "function_call_during_migration"],
+    ["tabell.funksjon i en indeks på eksisterende tabell", `${ROW_FN}CREATE INDEX items_r ON items ((items.run_row));`, "function_call_during_migration"],
+    ["egen funksjon med navn som et syntaksord er et kall", "CREATE FUNCTION filter() RETURNS int LANGUAGE sql AS 'SELECT 1';\nALTER TABLE items ADD COLUMN k int DEFAULT filter();", "function_call_during_migration"],
+    ["INSERT med delspørring uten funksjonskall", "CREATE TABLE l (x text);\nINSERT INTO l VALUES ((SELECT item_id FROM items));", "data_or_function_call"]
   ];
   for (const [label, sql, kind] of breaking) {
     it(label, () => {
@@ -209,7 +222,9 @@ describe("linjeskift, identifikatorer og kode som kjøres under migreringen", ()
     ["indeks på uttrykk av innebygde funksjoner og egen tilgangsmetode", "CREATE INDEX items_l ON items (lower(title)) WHERE coalesce(status, '') <> 'x';\nCREATE TABLE v (e vector(768));\nCREATE INDEX v_e ON v USING hnsw (e vector_cosine_ops);"],
     ["funksjon og trigger uten at noe settes inn", `${FN}CREATE TABLE l (x int DEFAULT run_me());\nCREATE TRIGGER l_trg BEFORE INSERT ON l FOR EACH ROW EXECUTE FUNCTION run_me();`],
     ["trigger ved UPDATE hindrer ikke innsetting", "CREATE TABLE l (x int);\nCREATE TRIGGER l_trg BEFORE UPDATE ON l FOR EACH ROW EXECUTE FUNCTION fresh_fn();\nINSERT INTO l VALUES (1);"],
-    ["ON DELETE SET NULL med kolonneliste og generert kolonne uten egne funksjoner", "CREATE TABLE s (a text, b text, w tsvector GENERATED ALWAYS AS (array_to_tsvector(string_to_array(a, ' '))) STORED);\nALTER TABLE s ADD CONSTRAINT s_fk FOREIGN KEY (a) REFERENCES tenants (tenant_id) ON DELETE SET NULL (a);"]
+    ["ON DELETE SET NULL med kolonneliste og generert kolonne uten egne funksjoner", "CREATE TABLE s (a text, b text, w tsvector GENERATED ALWAYS AS (array_to_tsvector(string_to_array(a, ' '))) STORED);\nALTER TABLE s ADD CONSTRAINT s_fk FOREIGN KEY (a) REFERENCES tenants (tenant_id) ON DELETE SET NULL (a);"],
+    ["utsnitt, casts og feltoppslag uten kall", "ALTER TABLE items ADD COLUMN a int[] DEFAULT (ARRAY[1,2,3])[1:2], ADD COLUMN n numeric(10, 2) DEFAULT (0)::numeric(10, 2), ADD COLUMN m text DEFAULT (ROW('a','t','x','y')::items).title;"],
+    ["et typenavn etter :: eller AS er ikke attributtnotasjon, selv om en funksjon heter det samme", `${FN}ALTER TABLE items ADD COLUMN x text DEFAULT 'a'::public.run_me, ADD COLUMN y text DEFAULT CAST('a' AS public.run_me);`]
   ];
   for (const [label, sql] of safe) {
     it(label, () => {
