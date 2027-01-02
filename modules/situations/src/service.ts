@@ -1948,8 +1948,7 @@ export class SituationEngine {
       // Den teller som ventende (`pending`, synlig i sveipen), ikke som et forsøk; ellers brukte fem slike eldste alle plassene i hver syklus og ingen nyere claim ble noen gang varslet.
       // Raden blir liggende i lesevinduet på 100 til den er avgjort eller claimen frigjøres (nøkkelen er bundet til claimens tidsstempel, så en ny claim får en ny nøkkel).
       if (evidence !== undefined && evidence.status !== "failed") {
-        if (evidence.live) result.in_flight = (result.in_flight ?? 0) + 1;
-        else result.pending += 1;
+        result.pending += 1;
         continue;
       }
       // Sendegrensen per syklus: høyst `MAX_STUCK_ACT_NOTICES_PER_CYCLE` sendeforsøk (vellykket eller ikke). Det som utsettes her står uendret i køen (ett varsel per claim, tas i neste syklus), og claims som hoppes over ovenfor (pause, fremmed bevis, allerede levert, ikke sendt automatisk på nytt) teller ikke.

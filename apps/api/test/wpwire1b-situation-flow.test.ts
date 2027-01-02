@@ -107,12 +107,15 @@ beforeAll(async () => {
     await admin.query("INSERT INTO tenants (tenant_id, name, kind) VALUES ($1, $1, $2)", [tenant, kind]);
     await admin.query("INSERT INTO person_tenants (person_id, tenant_id, role) VALUES ($1, $2, 'owner')", [OWNER, tenant]);
     for (const space of ["personal", "business"]) await admin.query("INSERT INTO memory_spaces (memory_space_id, tenant_id, space) VALUES ($1, $2, $3)", [`ms-${tenant}-${space}`, tenant, space]);
+    if (tenant === OWN) continue;
     await admin.query(
       `INSERT INTO business_open_loops (open_loop_id, tenant_id, memory_space_id, loop_type, detection_key, reason, priority, status)
        VALUES ($1, $2, 'business', 'overdue_followup', $3, $4, 'normal', 'open')`,
       [`ol-${tenant}`, tenant, `followup:${tenant}`, `Oppfølging merke-${kind} er forfalt`]
     );
   }
+  // Eierens løkke utledes av sveipets deteksjon fra en ekte forfalt oppfølging (en løkke uten grunnlag ville blitt lukket før varsling).
+  await admin.query("INSERT INTO business_followups (followup_id, tenant_id, title, due_at) VALUES ('fu-w1bsit', $1, 'merke-person', now() - interval '3 days')", [OWN]);
   await admin.query("INSERT INTO incidents (incident_id, tenant_id, memory_space_id, title, severity) VALUES ('inc-w1bsit', $1, 'business', 'Tjeneste merke-hendelse svikter', 'normal')", [OWN]);
   work = await mkdtemp(join(tmpdir(), "jarvis-w1bsit-"));
   outbox = join(work, "sendt.jsonl");
