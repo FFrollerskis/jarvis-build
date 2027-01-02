@@ -5,9 +5,9 @@ import type { SloReport } from "@jarvis/executive";
 import {
   CHANGE_KINDS, EVAL_ATTESTATION_NOTE_NO, LKG_ATTESTED_NOTE_NO, ROLLBACK_REASONS, RELEASE_HEALTH, abandonBlock, assessAdvance, assessDeploy, assessManifest, currentLkg, decidePlan, earlierReleaseProblems, earlierReleases, getRelease,
   isDeployAuthorized, isEvalComparisonId, isGitSha, isReleaseId, isReviewRef, manifestProblems, releaseHistory, releaseSchemaPresent, verifyReleaseChain,
-  type AdvanceAssessment, type AdvanceInput, type LkgManifest, type ManifestContent, type ReleaseHealth, type ReleaseStage
+  type AdvanceAssessment, type AdvanceInput, type DeployAssessment, type DeployInput, type LkgManifest, type ManifestContent, type ReleaseHealth, type ReleaseRun, type ReleaseStage
 } from "@jarvis/self-modification";
-import { writeAbandon, writeAdvance, writeDeploy, writeManifest, writePlan, writeRefusedPlan, writeRollback, type ReleaseActor } from "@jarvis/self-modification/release-writer";
+import { writeAbandon, writeAdvance, writeDeploy, writeGatedDeploy, writeManifest, writePlan, writeRefusedPlan, writeRollback, type ReleaseActor } from "@jarvis/self-modification/release-writer";
 import { terminalSafe } from "./device-trust-cli.ts";
 import { collectReleaseSignals, loadReleaseConstitution, parseReleasePlaneFlag, readEvalFact, RELEASE_PLANE_FLAG } from "./release-signals.ts";
 import { createReleasePlaneView, type ReleasePlaneView } from "./release-view.ts";
@@ -28,6 +28,7 @@ import { createReleasePlaneView, type ReleasePlaneView } from "./release-view.ts
  *   advance --release <id> --to staging|canary|full [--eval <evc_…>] [--review <referanse>] [--confirm <tenant_id>]
  *                                                                                                             neste trinn (shadow -> staging -> canary -> full); kun hvis porten tillater, og kun hvis `--to` ER neste trinn
  *   record deploy   --release <id> --stage staging|canary|full [--confirm <tenant_id>]                       eier-attestert: utrullingen ER gjort
+ *   record deploy   --release <id> --stage canary|full --gated [--confirm <tenant_id>]                        utførerens vei (én JSON-linje): registreres KUN når porten tillater, ellers `refused` og exit 3
  *   record rollback --release <id> --reason <årsak> [--confirm <tenant_id>]                                   eier-attestert: tilbakerullingen ER gjort (gjelder COMMITEN)
  *   record abandon  --release <id> [--confirm <tenant_id>]                                                    lukker en utgivelse som aldri har vært i canary/full, uten å merke commiten som dårlig
  *   record manifest --sha <40 hex> [--release <id>] --health healthy|unhealthy|unknown [--lkg] [--manual-baseline] (--manifest-stdin | --manifest-file <sti>) [--confirm <tenant_id>]
@@ -75,7 +76,7 @@ const SPECS: Readonly<Record<Parsed["command"], { flags: readonly string[]; requ
   preflight: { flags: ["release", "stage", "confirm"], required: ["release", "stage"], switches: [] },
   plan: { flags: ["sha", "class", "kind", "confirm"], required: ["sha", "class", "kind"], switches: [] },
   advance: { flags: ["release", "to", "eval", "review", "confirm"], required: ["release", "to"], switches: [] },
-  "record-deploy": { flags: ["release", "stage", "confirm"], required: ["release", "stage"], switches: [] },
+  "record-deploy": { flags: ["release", "stage", "confirm"], required: ["release", "stage"], switches: ["gated"] },
   "record-rollback": { flags: ["release", "reason", "confirm"], required: ["release", "reason"], switches: [] },
   "record-abandon": { flags: ["release", "confirm"], required: ["release"], switches: [] },
   "record-manifest": { flags: ["sha", "release", "health", "manifest-file", "confirm"], required: ["sha", "health"], switches: ["lkg", "manifest-stdin", "manual-baseline"] }
@@ -172,6 +173,28 @@ const lkgJson = (lkg: LkgManifest | null): Record<string, unknown> | null =>
     recorded_at: lkg.recorded_at.toISOString(), attested_only: lkg.release_id === null, manual_baseline: lkg.manual_baseline
   };
 
+/** Det porten foran utføreren måler nå (preflight og `record deploy --gated`): systemsignaler, signert konstitusjon og eval-evidensen utgivelsen alt er bundet til. */
+async function deployInput(ctx: ReleaseCliContext, run: ReleaseRun, stage: ReleaseStage): Promise<DeployInput> {
+  const [signals, constitution, evals] = await Promise.all([
+    collectReleaseSignals({ pool: ctx.pool, tenantId: ctx.owner.tenant_id, slo: ctx.slo, killSwitchActive: ctx.killSwitchActive }),
+    loadReleaseConstitution(ctx.env, ctx.configDir),
+    readEvalFact(ctx.pool, ctx.owner.tenant_id, run.eval_comparison_id, run.git_sha)
+  ]);
+  return { signals, constitution, evals, deploy_stage: stage };
+}
+
+/** Én maskinlesbar linje til utføreren (kun id-er, koder og tall). `budget` er null når konstitusjonen ikke er verifisert (grensene er da ukjente). */
+function deployGateLine(msg: "release_preflight" | "release_deploy_gate", run: ReleaseRun, input: DeployInput, a: DeployAssessment, extra: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    msg, release_id: run.release_id, git_sha: run.git_sha, change_class: run.change_class, kind: run.kind, release_stage: run.stage, deploy_stage: input.deploy_stage,
+    allowed: a.allowed, reasons: a.reasons, lkg: lkgJson(a.lkg),
+    budget: input.constitution.verified
+      ? { deploys_this_hour: a.usage_after.deploys_this_hour, max_per_hour: input.constitution.caps.max_deploys_per_hour, deploys_today: a.usage_after.deploys_today, max_per_day: input.constitution.caps.max_deploys_per_day }
+      : null,
+    ...extra
+  });
+}
+
 function statusLines(flag: "on" | "off", view: ReleasePlaneView): string[] {
   const lines = [`utgivelsesplanet: flagget ${RELEASE_PLANE_FLAG} er ${flag === "on" ? "på" : "av"}`];
   lines.push(view.schema_present ? "migrasjon 288: kjørt" : "migrasjon 288: IKKE kjørt (ingenting kan registreres)");
@@ -266,19 +289,9 @@ export async function runReleaseCli(argv: readonly string[], ctx: ReleaseCliCont
         const stage = p.flags.get("stage") as ReleaseStage;
         const run = await getRelease(ctx.pool, releaseId);
         if (run === null) return refused(["release_unknown"]);
-        const [signals, constitution, evals] = await Promise.all([
-          collectReleaseSignals({ pool: ctx.pool, tenantId: ctx.owner.tenant_id, slo: ctx.slo, killSwitchActive: ctx.killSwitchActive }),
-          loadReleaseConstitution(ctx.env, ctx.configDir),
-          readEvalFact(ctx.pool, ctx.owner.tenant_id, run.eval_comparison_id, run.git_sha)
-        ]);
-        const a = await assessDeploy(ctx.pool, run, { signals, constitution, evals, deploy_stage: stage });
-        out(JSON.stringify({
-          msg: "release_preflight", release_id: run.release_id, git_sha: run.git_sha, change_class: run.change_class, kind: run.kind, release_stage: run.stage, deploy_stage: stage,
-          allowed: a.allowed, reasons: a.reasons, lkg: lkgJson(a.lkg),
-          budget: constitution.verified
-            ? { deploys_this_hour: a.usage_after.deploys_this_hour, max_per_hour: constitution.caps.max_deploys_per_hour, deploys_today: a.usage_after.deploys_today, max_per_day: constitution.caps.max_deploys_per_day }
-            : null
-        }));
+        const input = await deployInput(ctx, run, stage);
+        const a = await assessDeploy(ctx.pool, run, input);
+        out(deployGateLine("release_preflight", run, input, a));
         return a.allowed ? 0 : 3;
       }
       case "plan": {
@@ -330,6 +343,19 @@ export async function runReleaseCli(argv: readonly string[], ctx: ReleaseCliCont
         const stage = p.flags.get("stage") as ReleaseStage;
         const run = await getRelease(ctx.pool, releaseId);
         if (run === null) return refused(["release_unknown"]);
+        if (p.switches.has("gated")) {
+          // Utførerens vei: porten vurderes og utrullingen registreres i samme låste transaksjon; avslag registreres som `refused` og utrullingen skjer ikke.
+          const input = await deployInput(ctx, run, stage);
+          if (confirm === undefined) {
+            const a = await assessDeploy(ctx.pool, run, input);
+            out(deployGateLine("release_deploy_gate", run, input, a, { recorded: false }));
+            return a.allowed ? 0 : 3;
+          }
+          const gated = await writeGatedDeploy(ctx.adminPool(), actor, releaseId, input);
+          if (gated.assessment === undefined) return refused(gated.ok ? [] : gated.reasons);
+          out(deployGateLine("release_deploy_gate", run, input, gated.assessment, { recorded: gated.ok }));
+          return gated.ok ? 0 : refused(gated.reasons);
+        }
         const notAuthorized = `IKKE autorisert (registeret står i ${run.stage}, eller utgivelsen er tilbakerullet eller forlatt)`;
         if (confirm === undefined) {
           const history = await releaseHistory(ctx.pool, releaseId);

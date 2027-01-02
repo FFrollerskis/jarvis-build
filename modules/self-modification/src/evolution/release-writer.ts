@@ -6,7 +6,10 @@ import {
 } from "./release-register.ts";
 import { isChangeKind } from "./change-kind.ts";
 import type { ReleaseStage } from "./release-gate.ts";
-import { abandonBlock, assessAdvance, assessManifest, earlierReleases, getRelease, releaseHistory, type AdvanceAssessment, type AdvanceInput } from "./release-store.ts";
+import {
+  abandonBlock, assessAdvance, assessDeploy, assessManifest, earlierReleases, getRelease, releaseHistory,
+  type AdvanceAssessment, type AdvanceInput, type DeployAssessment, type DeployInput
+} from "./release-store.ts";
 
 /**
  * WP-EV8 del a: SKRIVE-siden av utgivelsesregisteret. Kun eierens CLI (`apps/api/src/release-cli.ts`) bruker den, med admin-pool (runtime-rollen har bare SELECT i databasen). Bevisst IKKE eksportert av pakkens
@@ -135,6 +138,34 @@ export async function writeDeploy(pool: pg.Pool, actor: ReleaseActor, releaseId:
     const authorized = isDeployAuthorized(run.stage, stage, await releaseHistory(client, releaseId));
     await appendEvent(client, actor, { release_id: releaseId, event_type: "deploy", stage, evidence: { git_sha: run.git_sha, authorized } });
     return { ok: true, authorized };
+  });
+}
+
+export type GatedDeployResult = { readonly ok: true; readonly assessment: DeployAssessment } | (WriteRefusal & { readonly assessment?: DeployAssessment });
+
+/**
+ * Utførerens port (del b, `record deploy --gated`): utrullingen vurderes (`assessDeploy`: trinn, frys, konstitusjon, budsjett, eval, review, helse, LKG og kjede) INNE i den låste transaksjonen og registreres KUN når den
+ * tillates, slik at to samtidige kjøringer aldri begge kan ta den siste plassen i budsjettet. Utføreren kaller den rett FØR byttet (skriv-før-handling): hendelsen betyr «utrullingen er autorisert og gjøres nå». Et
+ * avslag står i kjeden (`refused`) og teller ikke i budsjettet.
+ */
+export async function writeGatedDeploy(pool: pg.Pool, actor: ReleaseActor, releaseId: string, input: DeployInput): Promise<GatedDeployResult> {
+  if (input.deploy_stage === "shadow") return { ok: false, reasons: ["deploy_stage_invalid"] };
+  return inRegister(pool, async (client): Promise<GatedDeployResult> => {
+    const run = await getRelease(client, releaseId, { forUpdate: true });
+    if (run === null) return { ok: false, reasons: ["release_unknown"] };
+    const assessment = await assessDeploy(client, run, input);
+    const evidence: Record<string, JsonValue> = {
+      action: "deploy", gated: true, git_sha: run.git_sha, change_class: run.change_class, kind: run.kind, eval_comparison_id: run.eval_comparison_id,
+      constitution: input.constitution.verified ? { version: input.constitution.version, digest: input.constitution.digest } : { unverified: input.constitution.code },
+      usage_after: { ...assessment.usage_after }, lkg_git_sha: assessment.lkg?.git_sha ?? null,
+      signals: { kill_switch_active: input.signals.kill_switch_active, incident_open: input.signals.incident_open, observability_ok: input.signals.observability_ok, slo_breaches: input.signals.slo_breaches }
+    };
+    if (!assessment.allowed) {
+      await appendEvent(client, actor, { release_id: releaseId, event_type: "refused", stage: input.deploy_stage, evidence: { ...evidence, reasons: assessment.reasons } });
+      return { ok: false, reasons: assessment.reasons, assessment };
+    }
+    await appendEvent(client, actor, { release_id: releaseId, event_type: "deploy", stage: input.deploy_stage, evidence: { ...evidence, authorized: true } });
+    return { ok: true, assessment };
   });
 }
 

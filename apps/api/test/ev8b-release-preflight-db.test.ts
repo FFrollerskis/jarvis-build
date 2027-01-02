@@ -209,6 +209,73 @@ describe("lese-kommandoene utføreren bruker", () => {
     expect((await cli(["lkg"])).json()["chain_ok"]).toBe(false);
   });
 
+  describe("`record deploy --gated` (utførerens atomiske port)", () => {
+    const gated = (id: string, extra: string[] = []): Promise<Run> => cli(["record", "deploy", "--release", id, "--stage", "canary", "--gated", ...extra]);
+    const eventsOf = async (type: string): Promise<Array<{ stage: string | null; evidence: string }>> =>
+      (await db.adminPool.query("SELECT stage, evidence FROM release_events WHERE event_type = $1 ORDER BY seq", [type])).rows as Array<{ stage: string | null; evidence: string }>;
+    const withCaps = async <X>(caps: { max_deploys_per_day: number; max_deploys_per_hour: number }, fn: () => Promise<X>): Promise<X> => {
+      const previous = constitution;
+      constitution = await signedConstitution({ ...caps, max_auto_merges_per_day: 20 });
+      try {
+        return await fn();
+      } finally {
+        constitution = previous;
+      }
+    };
+
+    it("tørrkjøring vurderer og skriver ingenting; bekreftet registrerer en autorisert, port-merket utrulling", async () => {
+      const id = await inCanary();
+      const before = await rowCount();
+      const dry = await gated(id);
+      expect(dry.code).toBe(0);
+      expect(dry.json()).toMatchObject({ msg: "release_deploy_gate", allowed: true, reasons: [], recorded: false });
+      expect(await rowCount()).toBe(before);
+
+      const done = await gated(id, confirm);
+      expect(done.code, done.err.join()).toBe(0);
+      expect(done.json()).toMatchObject({ msg: "release_deploy_gate", allowed: true, recorded: true, deploy_stage: "canary", git_sha: CAND, budget: { deploys_this_hour: 1 }, lkg: { git_sha: BASE } });
+      const deploys = await eventsOf("deploy");
+      expect(deploys).toHaveLength(1);
+      expect(deploys[0]!.stage).toBe("canary");
+      expect(JSON.parse(deploys[0]!.evidence)).toMatchObject({ authorized: true, gated: true, git_sha: CAND, lkg_git_sha: BASE, source: "release_cli", tenant_id: T });
+    });
+
+    it("en port som sier nei registreres som `refused` med årsak, og ingen utrulling skrives (feil trinn, frys, brutt budsjett)", async () => {
+      const id = await inCanary();
+      expect((await cli(["record", "deploy", "--release", id, "--stage", "full", "--gated", ...confirm])).code).toBe(3);
+      killSwitch = true;
+      const frozen = await gated(id, confirm);
+      expect(frozen.code).toBe(3);
+      expect(frozen.json()).toMatchObject({ allowed: false, recorded: false, reasons: ["freeze:kill_switch_active"] });
+      expect(frozen.err.join()).toContain("freeze:kill_switch_active");
+      killSwitch = false;
+      expect(await eventsOf("deploy")).toHaveLength(0);
+      const refused = await eventsOf("refused");
+      expect(refused.map((e) => (JSON.parse(e.evidence) as { reasons: string[] }).reasons)).toEqual([["deploy_stage_not_authorized"], ["freeze:kill_switch_active"]]);
+      // Avslag teller ikke i budsjettet: en utrulling er fortsatt tillatt.
+      expect((await gated(id, confirm)).code).toBe(0);
+    });
+
+    it("to samtidige kjøringer kan aldri begge ta den siste plassen: vurderingen skjer inne i registerlåsen", async () => {
+      await withCaps({ max_deploys_per_day: 10, max_deploys_per_hour: 1 }, async () => {
+        const id = await inCanary();
+        const both = await Promise.all([gated(id, confirm), gated(id, confirm)]);
+        expect(both.map((r) => r.code).sort()).toEqual([0, 3]);
+        expect(await eventsOf("deploy")).toHaveLength(1);
+        expect(both.find((r) => r.code === 3)!.json()["reasons"]).toEqual(["deploy_hour_budget_exhausted"]);
+      });
+    });
+
+    it("flagget av, ukjent utgivelse og feil tenant-id gir ingen skriving", async () => {
+      const id = await inCanary();
+      const before = await rowCount();
+      expect((await cli(["record", "deploy", "--release", id, "--stage", "canary", "--gated", ...confirm], { env: { ...constitution.env } })).code).toBe(3);
+      expect((await cli(["record", "deploy", "--release", "11111111-1111-1111-1111-111111111111", "--stage", "canary", "--gated", ...confirm])).code).toBe(3);
+      expect((await cli(["record", "deploy", "--release", id, "--stage", "canary", "--gated", "--confirm", "feil-tenant"])).code).toBe(2);
+      expect(await rowCount()).toBe(before);
+    });
+  });
+
   it("`lkg --release` utelater utgivelsens egen commit (rollback-målet), `lkg` gir den nyeste", async () => {
     const id = await inCanary();
     await ok(["record", "deploy", "--release", id, "--stage", "canary", ...confirm]);
