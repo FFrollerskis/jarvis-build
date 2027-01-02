@@ -37,6 +37,7 @@
     "JARVIS_CONTROL_GOLDEN_SUITE": { "services": ["api"], "off": "", "full": "on" },
     "JARVIS_COUNCIL_PROPOSALS": { "services": ["api"], "off": "", "full": "on" },
     "JARVIS_DIAGNOSTIC_INDEX_ENABLED": { "services": ["api"], "off": "", "full": "true" },
+    "JARVIS_EMPIRE": { "services": ["api", "migrate"], "off": "", "full": "on", "requires": ["JARVIS_MC_MEMBERSHIP_V2=true"], "note": "sikkerhetsnivå per virksomhet: flagget monterer eierens to ruter og en lesevisning; ingen planlagt jobb (eier-CLI-en kjører i migrate)" },
     "JARVIS_EV_EVAL_RUNS": { "services": ["api"], "off": "off", "full": "on", "note": "ingen planlagt kjøring: flagget monterer kun eierens ruter og verktøy; betalte modellkall krever budsjett satt av eieren" },
     "JARVIS_EV_OUTCOME_LEDGER": { "services": ["api"], "off": "off", "full": "on" },
     "JARVIS_EV_PREAPPROVED_FAILOVER": { "services": ["api"], "off": "", "waiver": "forhåndsgodkjent failover lemper en kostnadsport: eierbeslutning" },

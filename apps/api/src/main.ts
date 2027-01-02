@@ -177,6 +177,7 @@ import { buildSloReaders, createSloReportProvider } from "./slo-source.ts";
 import { parseIncidentProducerConfig, startApiIncidentProducers } from "./incident-producers.ts";
 import { startDiagnosticIndexProjector } from "./diagnostic-index-wiring.ts";
 import { startExperienceLedger } from "./experience-ledger-wiring.ts";
+import { empireOrExit } from "./empire-wiring.ts";
 import { startKnowledgeGaps } from "./knowledge-gap-wiring.ts";
 import { createInfraStatusSource } from "./infra-status-source.ts";
 import { createRadarState, radarSweepFailures } from "./evolution-radar.ts";
@@ -468,6 +469,8 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   });
   const queue = new PgTaskQueue(pool);
   const worker = new InProcessWorker(queue);
+  // WP-MCE1: sikkerhetsnivå per virksomhet - KUN med JARVIS_EMPIRE=on (krever medlemskap v2; ukjent verdi stopper oppstarten). AV: `undefined`, ingen rute, senterseksjon eller databasekall (identisk med main).
+  const empire = empireOrExit({ env: process.env, pool, policy, membershipEnabled: mcMembership.enabled });
   // WP-B4 (D-476): Claude-kreditten (100 USD/mnd, tempostyring og behovsprioritering). AV som standard (`JARVIS_CLAUDE_BUDGET_USD` tom/usatt = ingen enforcer, gatewayen er identisk med main). En ugyldig
   // JARVIS_CLAUDE_BUDGET_* KASTER her og stopper oppstarten (buildDeps().catch → exit 1) - aldri en stille standard. Samme parsing og samme enforcer-type i worker-main.ts.
   const claudeBudgetConfig = claudeBudgetConfigFromEnv(process.env);
@@ -1025,7 +1028,9 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     // WP-H3: Drift-, Agent- og Sikkerhet-senteret leser worker-registeret KUN med flagget PÅ (AV: nøkkelen settes ikke = main).
     ...(workerRegistry ? { workerRegistry } : {}),
     // WP-H3: Minne- og Personvern-senteret viser eksport/slett-ruten og måler bruken KUN når den er koblet inn (AV: nøkkelen settes ikke = main).
-    ...(memoryData ? { memoryDataRoute: true as const } : {})
+    ...(memoryData ? { memoryDataRoute: true as const } : {}),
+    // WP-MCE1: «Sikkerhetsnivå» i Sikkerhet-senteret KUN med JARVIS_EMPIRE=on (AV: nøkkelen settes ikke = main).
+    ...(empire ? { empireTiers: empire.tierView } : {})
   });
   // WP-D3 (UA-4 Growth, D-459): skrivehandlinger mot annonse-/analyseplattformene + eksperimentregisteret. ALT er AV som standard: uten `JARVIS_GROWTH_WRITE_PLATFORMS` registreres INGEN skriveverktøy, og uten
   // `JARVIS_GROWTH_EXPERIMENTS=on` ingen eksperimentverktøy - verktøylister, utvalg og rate-grenser er da identiske med main, og `deps.growthWrites` (rutene) finnes ikke (404). Skriving krever dessuten
@@ -1883,6 +1888,7 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
     ...(memoryData ? { memoryData } : {}),
     // WP-CI1a: eierens innsyn i erfaringsregisteret (`/owner/experience-ledger`, `.../forget`) finnes KUN med JARVIS_CI_EXPERIENCE=true. Eier-porten er `ownerGate` over.
     ...(experienceLedger ? { experienceLedger: experienceLedger.api } : {}),
+    ...(empire ? { empire: empire.routes } : {}),
     // WP-JX7a: eierens innsyn i kunnskapshullene (`/owner/knowledge-gaps`, `.../dismiss`) finnes KUN med JARVIS_KNOWLEDGE_GAP=on. Eier-porten er `ownerGate` over.
     ...(knowledgeGaps ? { knowledgeGaps: knowledgeGaps.api } : {}),
     // WP-MC6b: eierens rute for AI-grensen (status og innstramming) finnes KUN med JARVIS_MC_AI_EGRESS=observe|enforce. Eier-porten er `ownerGate` over.

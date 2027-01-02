@@ -176,6 +176,10 @@ const BASELINE_REASON: Record<string, string> = {
   projects: "IDENTITY_SCAFFOLD",
   rooms: "IDENTITY_SCAFFOLD",
   sites: "IDENTITY_SCAFFOLD",
+  // WP-MCE1 (HF4 MC-Empire del a, migrasjon 191): sikkerhetsnivået er virksomhetens egen strukturrad (kun lukkede nivå-/årsakskoder, digester og en aktørreferanse; aldri innhold) og følger tenanten. Historikken er append-only (trigger, også for admin).
+  // PRESIS: tabellene er IKKE dekket av noen erasure-plan og slettes IKKE av en kaskade (`tenant_id` har FK mot `tenants` uten `ON DELETE CASCADE`; `actor` står i klartekst) - dette er en oppføring i GJELDSREGISTERET, ikke en løsning (samme kategori som `org_lifecycle_events`).
+  entity_security_tiers: "IDENTITY_SCAFFOLD",
+  entity_security_tier_events: "APPEND_ONLY_EVIDENCE",
   brief_seen: "IDENTITY_SCAFFOLD",
   // CASCADED: slettes via FK-kaskade fra en tabell planen allerede sletter (074)
   session_grants: "CASCADED",

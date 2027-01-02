@@ -49,12 +49,14 @@ const CONSTANT_ROUTES: ReadonlyArray<{ readonly file: string; readonly constant:
   { file: "experience-ledger-routes.ts", constant: "EXPERIENCE_LEDGER_PATH", method: "POST" },
   { file: "experience-ledger-routes.ts", constant: "EXPERIENCE_LEDGER_FORGET_PATH", method: "POST" },
   { file: "knowledge-gap-routes.ts", constant: "KNOWLEDGE_GAPS_PATH", method: "POST" },
-  { file: "knowledge-gap-routes.ts", constant: "KNOWLEDGE_GAP_DISMISS_PATH", method: "POST" }
+  { file: "knowledge-gap-routes.ts", constant: "KNOWLEDGE_GAP_DISMISS_PATH", method: "POST" },
+  { file: "empire-routes.ts", constant: "EMPIRE_TIER_PATH", method: "POST" },
+  { file: "empire-routes.ts", constant: "EMPIRE_TIER_CHANGE_PATH", method: "POST" }
 ];
 
 /** Delegerte håndterere `server.ts` kaller. En ny, ukjent håndterer er en ny rutemodul som MÅ få sin rutetabell inn i `routeInventory` (og rader i dekningsfilen) før den er kjent her. */
 export const KNOWN_DELEGATES: readonly string[] = [
-  "handleAiEgressRoute", "handleExperienceLedgerRoute", "handleKnowledgeGapRoute", "handleMemoryDataRoute", "handleOidcRoute", "handleOrgSessionRoute", "handleOwnerUiCatalogRoute", "handlePersonalRoute", "handleRecoveryRoute", "handleSituationSignalRoute", "handleToolLedgerRoute", "handleVisionRoute"
+  "handleAiEgressRoute", "handleEmpireRoute", "handleExperienceLedgerRoute", "handleKnowledgeGapRoute", "handleMemoryDataRoute", "handleOidcRoute", "handleOrgSessionRoute", "handleOwnerUiCatalogRoute", "handlePersonalRoute", "handleRecoveryRoute", "handleSituationSignalRoute", "handleToolLedgerRoute", "handleVisionRoute"
 ];
 
 export interface RouteInventory {

@@ -1,0 +1,23 @@
+{
+  "name": "@jarvis/empire-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "WP-MCE1 (HF4 Empire del a): lagret sikkerhetsnivå per virksomhet (T1-T4): inventar fra autoritative tabeller, deterministisk tildeling og heving, klasse D-endring og EntityStateSource. DORMANT bak JARVIS_EMPIRE (AV).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@jarvis/contracts": "workspace:*",
+    "@jarvis/core": "workspace:*",
+    "@jarvis/empire": "workspace:*",
+    "pg": "^8.16.3"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.15.6",
+    "embedded-postgres": "16.14.0-beta.17"
+  }
+}

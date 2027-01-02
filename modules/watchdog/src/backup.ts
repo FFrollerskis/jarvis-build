@@ -38,7 +38,9 @@ const TIER1_TABLES = [
   // gjenopprettingskontaktene (pekere, aldri verdier) og succession-oppsettet (aktivering og custodians). Selve forløpene (`recovery_requests`, godkjenninger, varsler, `succession_capabilities`, `approval_prompt_events`) er flyktig bevis med revisjonsloggen (`audit_events`) som varig spor: en restore starter uten åpne forløp (fail closed).
   "org_lock_policies", "recovery_contacts", "succession_tenants", "succession_custodians",
   // WP-MC6b (HF3 §7, migrasjon 181/182): AI-grensen følger med, ellers ville en restore stille åpne igjen det eieren har nektet (`org_model_policies`, append-only) og miste registerets godkjenninger og underdatabehandlerne (se `isSeededStartRow`).
-  "org_model_policies", "model_provider_registry", "subprocessors"
+  "org_model_policies", "model_provider_registry", "subprocessors",
+  // WP-MCE1 (migrasjon 191): det lagrede sikkerhetsnivået og den append-only historikken. Uten dem tildeler neste avstemming nivået på nytt fra gulvet, og et nivå eieren har hevet (eller et som aldri skulle senkes automatisk) går stille tapt.
+  "entity_security_tiers", "entity_security_tier_events"
 ];
 
 /**

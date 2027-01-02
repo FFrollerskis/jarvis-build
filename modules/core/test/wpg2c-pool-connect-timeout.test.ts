@@ -227,6 +227,8 @@ describe("C: vakt - variabelen når ALLE tjenester som lager en pool", () => {
     "apps/api/src/expert-registry-main.ts": "migrate",
     // WP-CI1a: eier-CLI-en for erfaringsregisteret (`ops/nas/experience-ledger.sh` -> `docker compose run migrate`) lager en pool som RUNTIME-rollen (RLS og sperrene skal gjelde); den kjører i migrate-bildet og får dermed migrates miljø.
     "apps/api/src/experience-ledger-main.ts": "migrate",
+    // WP-MCE1: eier-CLI-en for sikkerhetsnivå per virksomhet (`ops/nas/empire-tier.sh` -> `docker compose run migrate`) lager sin EGEN admin-pool; den kjører i migrate-bildet og får dermed migrates miljø.
+    "apps/api/src/empire-tier-main.ts": "migrate",
     // WP-MC13b: eier-CLI-en for sjekkpunktsinken kjøres i worker-containeren (`docker compose exec worker`, samme bruker, miljø og volum som worker).
     "apps/api/src/audit-sink-ack-main.ts": "worker",
     "apps/api/src/worker-main.ts": "worker",

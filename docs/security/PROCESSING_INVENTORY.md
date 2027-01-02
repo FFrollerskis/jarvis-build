@@ -390,6 +390,15 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **DPIA-trigger (§3):** ingen treffes av radene (ingen særlige kategorier, ikke innhold, ingen automatisert beslutning). Et senere steg som BRUKER radene må vurderes på nytt.
 - **Tabeller:** `ci_capture_marks`, `ci_experiences`, `ci_missed_opportunities`, `ci_session_deltas`
 
+### Sikkerhetsnivå per virksomhet: lagret tier og historikk (WP-MCE1 del a, migrasjon 191; DORMANT bak `JARVIS_EMPIRE=on`, `NOT VERIFIED`)
+
+- **Formål:** Hvilket sikkerhetsnivå (T1-T4) en virksomhet har, hvorfor (lukkede årsakskoder) og hver endring av det (første tildeling, tvungen heving, eierens klasse D-endring). Et lagret nivå er aldri en tillatelse.
+- **Memory space/tenant:** virksomhetens tenant, FORCE RLS med WITH CHECK, klassifisert ORG_OWNED. Inventaret leses (kun `SELECT`) i virksomhetens egne minnerom, og bare utledede koder lagres.
+- **Datakategori:** Virksomhetsdata (nivå, gulv, lukkede årsakskoder, SHA-256-avtrykk av utledede koder, godkjenningsreferanse). Personopplysning i form av aktør-person-id, enhets-/sesjonsreferanse og oppgave-id (pseudonyme). INGEN fritekst, ingen innhold fra kildetabellene.
+- **Retensjon:** Historikken (`entity_security_tier_events`) er append-only for alle roller og slettes aldri av noe løp (APPEND_ONLY_EVIDENCE i erasure-registeret; tabellen har FK mot `tenants` uten `ON DELETE CASCADE`). `entity_security_tiers` er en strukturrad (IDENTITY_SCAFFOLD), består så lenge virksomheten finnes og kan ellers ikke slettes.
+- **Eksterne mottakere:** Ingen. Ingen modellflate og intet verktøy leser eller skriver tabellene; lesevisningen i kontrollsenteret gis aldri til skymodell.
+- **Tabeller:** `entity_security_tier_events`, `entity_security_tiers`
+
 ### Kunnskapshull: hva Jarvis mangler kunnskap om (WP-JX7a, migrasjon 224; DORMANT bak `JARVIS_KNOWLEDGE_GAP=on`, `NOT VERIFIED`)
 
 - **Formål:** Notere at Jarvis mangler kunnskap (kunnskapsbehov fra en betrodd hendelse, gjentatte jobbfeil eller feilede skrivekall i en jobb, ugyldiggjorte eller foreldede kunnskapskilder), så eieren kan se og avvise det, og så en senere Expert Router kan få et lukket ruteoppslag. Ingen autoritet og ingen handling: ingen forskning, nettkall, modellkall, verktøy eller varsel. Feil fra lesekall, chat og tale fanges ikke (utsatt), og kun eierens tenant skannes.
