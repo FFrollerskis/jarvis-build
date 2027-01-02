@@ -18,7 +18,7 @@ export interface MemoryMarkdownFile {
  * Styretegn (unntatt tab og linjeskift), alle formattegn (`Cf`: tekstretning, nullbredde, myk bindestrek, BOM, tag-tegn), linjeskiftlignende tegn, hele tag-blokken (U+E0000-U+E007F, også de ledige plassene) og tilleggsvelgerne
  * (U+E0100-U+E01EF): de kan ellers skjule, snu eller smugle inn tekst for den som leser filen (et menneske eller en modell). De vanlige variantvelgerne (U+FE00-U+FE0F, f.eks. emoji) står.
  */
-const HIDDEN_CHARS = /(?![\t\n])[\p{Cc}\p{Cf}\u2028\u2029\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+const HIDDEN_CHARS = /(?![\t\n])(?:[\p{Cc}\p{Cf}\u2028\u2029\u{e0000}-\u{e007f}]|[\u{e0100}-\u{e01ef}])/gu;
 
 const visible = (text: string): string =>
   text.replace(/\r\n?/g, "\n").replace(HIDDEN_CHARS, (char) => `<U+${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}>`);
