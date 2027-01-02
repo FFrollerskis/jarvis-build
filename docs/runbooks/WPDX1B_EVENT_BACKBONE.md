@@ -1,7 +1,7 @@
 # WP-DX1b del a - hendelsesbærebjelken: `TaskCompleted`, konsumenten `ci.experience-ledger`, helse og eierens kontroll
 
 **Status: BYGGET og KOBLET (`WIRED`) i api og worker bak `JARVIS_EVENT_BACKBONE`, AV som standard. IKKE VERIFISERT (`NOT VERIFIED`) på NAS eller i drift.**
-Alt er testet mot embedded Postgres, og flyten er kjørt med `main.ts` og `worker-main.ts` som egne prosesser (`apps/api/test/wpdx1b-*.test.ts`). Utboksen selv (kontrakt, lagring, levering) er WP-DX1a: `docs/runbooks/WPDX1_EVENT_ENVELOPE_OUTBOX.md`.
+Alt er testet mot embedded Postgres (`apps/api/test/wpdx1b-*.test.ts`), og flyten er kjørt med `main.ts` og `worker-main.ts` som egne prosesser (`modules/system/test/wpdx1b-flow.test.ts`). Utboksen selv (kontrakt, lagring, levering) er WP-DX1a: `docs/runbooks/WPDX1_EVENT_ENVELOPE_OUTBOX.md`.
 
 ## 1. Hva som er koblet og ikke
 
@@ -73,6 +73,8 @@ Glemmes det, leverer ingenting, og vakthunden varsler `xid-regresjon` (kun når 
 ## 7. Kjente begrensninger
 
 - En konsument som aldri har startet har ingen markør og varsles ikke (f.eks. erfaringsregisteret av).
+- Ved første oppstart begynner konsumenten fra starten av loggen og kvitterer hele historikken (2000 hendelser pr 15 s; eldre v1-rader leses oppgradert). En rad som ikke kan leses blokkerer og må hoppes over med `skip`.
+  Til historikken er tømt kan vakthunden gi ett etterslepsvarsel; det samme etter en lengre pause med flagget av.
 - En lang åpen transaksjon holder leveringen tilbake for alle konsumenter (WP-DX1a §9); det synes kun som etterslep etter 60 minutter.
 - En jobb-id som ikke kan representeres i en konvolutt gir ingen hendelse (`task_event_skipped`).
 - Ingen oppbevaringsjobb for `events`; ingen binding av markører til klyngeidentitet.

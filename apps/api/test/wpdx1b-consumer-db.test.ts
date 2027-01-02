@@ -7,7 +7,7 @@ import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { legacySpanToW3c, legacyTraceToW3c, type JobContract } from "@jarvis/contracts";
-import { appendEventV2, consumeEvents, createPool, readConsumerCursor, readConsumerLag, runMigrations } from "@jarvis/core";
+import { appendEventV2, consumeEvents, createPool, EventWriter, readConsumerCursor, readConsumerLag, runMigrations } from "@jarvis/core";
 import { startLeasedEmbeddedPostgres } from "@jarvis/core/testing";
 import { runExperienceProjection } from "@jarvis/learning";
 import { PgTaskQueue } from "@jarvis/tasks";
@@ -214,6 +214,18 @@ describe("levering og vekking", () => {
     });
     await consumers.loop.tick();
     expect(kick).toHaveBeenCalledTimes(1);
+  });
+
+  it("eldre v1-rader i loggen (rådet) leses oppgradert ved første oppstart: kvitteres uten vekking og blokkerer ikke", async () => {
+    const { ledger, kick } = fakeLedger();
+    await new EventWriter(app).append({
+      event_id: randomUUID(), idempotency_key: `council-${randomUUID()}:council_result`, occurred_at: new Date().toISOString(), source: "ai_council", type: "council_result", tenant_id: T,
+      trust_level: "internal", payload: { summary: "syntetisk" }
+    });
+    await consumersOf(ledger).loop.tick();
+    expect(kick).not.toHaveBeenCalled();
+    const lag = await readConsumerLag(app, T, EXPERIENCE_CONSUMER_ID);
+    expect([lag.pending, lag.cursor?.blocked]).toEqual([0, null]);
   });
 
   it("en annen tenants hendelser leveres aldri: markøren er kun eierens, og den andre tenantens ligger urørt", async () => {
