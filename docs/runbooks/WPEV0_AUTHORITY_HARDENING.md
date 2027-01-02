@@ -201,7 +201,7 @@ Hvorfor: listen ses over én gang til, mot det som er flettet inn i `main` når 
 
 **Mekanikk:** **16 nye forankrede regex-mønstre og 10 nye rot-forankrede kataloger** SIST i `policy.ts` (141 -> 167), **113 nye fil-sonder** SIST i `constitution.ts` (571 -> 684) og **10 nye katalog-sonder** (40 -> 50), **95 regler** SIST i manifestet (496 -> 591): 10 katalog-`prefix`-regler, 7 familie-`prefix`-regler og 78 `exact`-regler (209 ledige under taket på 800). Speil i `ops/security/sign-constitution.mjs`, og `CODEOWNERS.draft` regenerert med generatoren (95 nye linjer). De 571/40/141/496 fra fix1-WP-E3PP står uendret FØRST (festet med sha256 i `ev0-e3sweep-enforcement.test.ts` D).
 
-**Bevisst IKKE E3 (E2 = eiergodkjenning kreves; festet i `ev0-e3sweep-enforcement.test.ts` D5):**
+**Bevisst IKKE E3 (E2 = eiergodkjenning kreves; utvalgte filer er festet i blokk D5 i `ev0-e3sweep-enforcement.test.ts` og `ev0-e3pp-enforcement.test.ts`):**
 - Generell ledning og visning: `server.ts`, `main.ts`, `worker-main.ts`, kontrollsentrene, eier-flaten, selvmodellens koblinger og lesere, og identitetsprofil og tilstedeværelse (profilen gir aldri tillatelser).
 - Domenelogikk og transporter som kaller en E3-port (kunde-, produkt- og veksttjenestene, leverandørtransportene, kamerakjeden og situasjonsdomenet). Definisjonsfilene som fastsetter klassen er derimot E3 (over).
 - `config/learning/acceptance-map.json` (leses bare av tester og styrer ingenting).
