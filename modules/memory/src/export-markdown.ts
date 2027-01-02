@@ -16,13 +16,15 @@ export interface MemoryMarkdownFile {
 
 /**
  * Usynlige tegn vises som `<U+XXXX>`, ellers kan de skjule, snu eller smugle inn tekst for den som leser filen (et menneske eller en modell): styretegn (unntatt tab og linjeskift), formattegn (`Cf`), linjeskiftlignende tegn, alle
- * tegn Unicode regner som «default ignorable» (variantvelgere, fyllere, hele tag-blokken med de ledige plassene) og blindeskriftens tomme celle (U+2800). Tre unntak hører til vanlig tekst og står rått (av velgerne bare den
- * FØRSTE rett etter basisen): VS15/VS16 etter en emoji- eller tastetegnbasis (0-9 # *), en variantvelger etter et Han-tegn, og ZWJ mellom to emoji (den første kan ha VS16 eller hudtone).
+ * tegn Unicode regner som «default ignorable» (variantvelgere, fyllere, hele tag-blokken med de ledige plassene), blindeskriftens tomme celle (U+2800), mellomromsvariantene U+2000-U+200A og U+205F og to blanke fylltegn
+ * (U+16FE4, U+1D159). Tre unntak hører til vanlig tekst og står rått (av velgerne bare den FØRSTE rett etter basisen): VS15/VS16 etter en emoji- eller tastetegnbasis (0-9 # *), en variantvelger etter et Han-tegn, og ZWJ
+ * mellom to emoji (den første kan ha VS16 eller hudtone).
  */
 const PRESENTATION_SELECTOR = /(?<=[\p{Extended_Pictographic}0-9#*])[\u{fe0e}\u{fe0f}]/u;
 const HAN_SELECTOR = /(?<=\p{Script=Han})[\u{fe00}-\u{fe0f}\u{e0100}-\u{e01ef}]/u;
 const EMOJI_JOINER = /(?<=\p{Extended_Pictographic}\u{fe0f}?|\p{Emoji_Modifier_Base}\p{Emoji_Modifier})\u{200d}(?=\p{Extended_Pictographic})/u;
-const INVISIBLE = /(?![\t\n])[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u{2028}\u{2029}\u{2800}]/u;
+// U+16FE4 er et kombinerende tegn og står derfor utenfor tegnklassen (lint: no-misleading-character-class).
+const INVISIBLE = /(?![\t\n])(?:[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u{2000}-\u{200a}\u{2028}\u{2029}\u{205f}\u{2800}\u{1d159}]|\u{16fe4})/u;
 const HIDDEN_CHARS = new RegExp(`(?!${PRESENTATION_SELECTOR.source}|${HAN_SELECTOR.source}|${EMOJI_JOINER.source})${INVISIBLE.source}`, "gu");
 
 const visible = (text: string): string =>
