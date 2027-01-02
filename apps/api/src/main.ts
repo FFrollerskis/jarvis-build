@@ -2246,7 +2246,10 @@ porter: se docs/RUNTIME_GATES.md`;
       ...ownerIdentity, tenant_id: tenantId, memory_space_id: memorySpace, session_id: `${ownerIdentity.session_id}-situation-sweep`
     }),
     // WP-WIRE1b: uten flagget går sveipet kun over business-tenants, så eierens egen person-tenant får aldri varsler fra det (hendelsesprodusentene skriver dit). KUN eksakt «on»; AV = uendret.
-    ...(flagOn(process.env, "JARVIS_SITUATION_OWNER_TENANT") ? { ownerTenant: owner.tenant_id } : {}),
+    // Løkkedeteksjonen kjøres for den tenanten først (business-open-loop-sweep går ikke over den), så en gjort sak lukkes før den varsles.
+    ...(flagOn(process.env, "JARVIS_SITUATION_OWNER_TENANT")
+      ? { ownerTenant: owner.tenant_id, detectOwnerLoops: (tenantId, memorySpace) => openLoopService.runSweep(tenantId, memorySpace) }
+      : {}),
     // WP-WIRE1b: kostnadshopp og stilnede jobber (kun informasjon, kun eierens tenant, kun denne prosessens jobber). AV = uendret.
     ...(situationAnomalies ? { anomalies: createAnomalySource({ pool, tenantId: owner.tenant_id, jobNames: () => anomalyJobNames }) } : {}),
     ownerTenants

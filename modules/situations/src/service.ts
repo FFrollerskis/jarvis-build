@@ -289,6 +289,10 @@ export class SituationRecoveryUnauthorizedError extends Error {
 
 /** D-396 (JARVIS-085): under `telegram.notify` sin 20/min-grense (se integrations.ts) - rest utsettes til neste sveip. */
 export const MAX_INFORM_DELIVERIES_PER_SWEEP = 15;
+/** WP-WIRE1b: en `reserved`-rad yngre enn dette er et pågående kall (`telegram.notify` har 10 s tidsgrense); eldre regnes som ukjent utfall og teller som før. */
+const LIVE_SEND_RESERVATION_SECONDS = 120;
+/** Gatewayens faste avslagsgrunn når et annet kall holder (eller har et ukjent utfall under) samme idempotensnøkkel. */
+const IN_FLIGHT_OR_UNKNOWN_OUTCOME = "execution_in_flight_or_outcome_unknown";
 const DEFAULT_RESUPPRESS_HOURS = 24;
 
 const STAGE_RANK: Record<SituationStage, number> = {
@@ -1613,27 +1617,35 @@ export class SituationEngine {
   }
 
   /** Bevis (`tool_executions`) for flere nøkler i ÉN spørring: nøkkel -> rad. Tenant-RLS; kun lesing. */
-  private async readNoticeEvidence(tenantId: string, memorySpace: MemorySpace, keys: readonly string[]): Promise<Map<string, { status: string; tool_id: string; action: string }>> {
-    const found = new Map<string, { status: string; tool_id: string; action: string }>();
+  private async readNoticeEvidence(tenantId: string, memorySpace: MemorySpace, keys: readonly string[]): Promise<Map<string, { status: string; tool_id: string; action: string; live: boolean }>> {
+    const found = new Map<string, { status: string; tool_id: string; action: string; live: boolean }>();
     if (keys.length === 0) return found;
     await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const { rows } = await client.query(
-        `SELECT idempotency_key, status, tool_id, action FROM tool_executions WHERE tenant_id = $1 AND idempotency_key = ANY($2::text[])`,
-        [tenantId, [...keys]]
+        `SELECT idempotency_key, status, tool_id, action, (status = 'reserved' AND executed_at > now() - make_interval(secs => $3::double precision)) AS live
+           FROM tool_executions WHERE tenant_id = $1 AND idempotency_key = ANY($2::text[])`,
+        [tenantId, [...keys], LIVE_SEND_RESERVATION_SECONDS]
       );
-      for (const r of rows as Array<{ idempotency_key: string; status: string; tool_id: string; action: string }>) found.set(r.idempotency_key, { status: r.status, tool_id: r.tool_id, action: r.action });
+      for (const r of rows as Array<{ idempotency_key: string; status: string; tool_id: string; action: string; live: boolean }>) {
+        found.set(r.idempotency_key, { status: r.status, tool_id: r.tool_id, action: r.action, live: r.live });
+      }
     });
     return found;
   }
 
   /**
    * ÉN `telegram.notify` via ToolGateway under eierens identitet. `"sent"` KUN ved bekreftet `ok`; et kast regnes som ikke levert (samme nøkkel prøves igjen neste syklus, ToolGateway dedupe garanterer ett varsel). `"blocked"` KUN når
-   * gatewayen nektet legitimasjonsbindingen (WP-SYSFIX1: en bevisst sperre, ikke en transportfeil; sveipen avgjør om den er forventet).
+   * gatewayen nektet legitimasjonsbindingen (WP-SYSFIX1: en bevisst sperre, ikke en transportfeil; sveipen avgjør om den er forventet). `"in_flight"` (WP-WIRE1b) når et annet kall holder en fersk reservasjon under nøkkelen
+   * (eller alt har lyktes med den): sveipet og signalsløperen går over samme tenant, og det er ingen feil.
    */
-  private async sendOwnerNotice(gateway: ToolGateway, identity: IdentityContext, key: string, message: string): Promise<"sent" | "blocked" | "failed"> {
+  private async sendOwnerNotice(gateway: ToolGateway, identity: IdentityContext, key: string, message: string): Promise<"sent" | "blocked" | "in_flight" | "failed"> {
     try {
       const toolResult = await gateway.execute({ identity, tool_id: "telegram", action: "notify", parameters: { message }, idempotency_key: key });
       if (toolResult.ok) return "sent";
+      if (toolResult.reason === IN_FLIGHT_OR_UNKNOWN_OUTCOME) {
+        const row = (await this.readNoticeEvidence(identity.tenant_id, identity.memory_space_id as MemorySpace, [key])).get(key);
+        if (row?.tool_id === "telegram" && row.action === "notify" && (row.live || row.status === "succeeded")) return "in_flight";
+      }
       return toolResult.reason === "credential_not_bound_to_identity" ? "blocked" : "failed";
     } catch {
       return "failed";
@@ -1644,12 +1656,12 @@ export class SituationEngine {
    * Evidens-først-utsendelse av ETT eiervarsel (samlevarsel, tak nådd, hengende claim): les beviset under nøkkelen FØR noe transportkall (ToolGateway sin dedupe er ikke dens første port), en rad som ikke er `telegram.notify` er fail-closed,
    * en bekreftet rad er allerede levert (ingen nytt kall), ellers ett kall under SAMME nøkkel. Samme tre lærdommer som `deliverPendingInformNotifications`.
    */
-  private async deliverOwnerNoticeOnce(tenantId: string, memorySpace: MemorySpace, gateway: ToolGateway, identity: IdentityContext, key: string, message: string): Promise<"delivered" | "already_delivered" | "pending" | "blocked" | "evidence_mismatch"> {
+  private async deliverOwnerNoticeOnce(tenantId: string, memorySpace: MemorySpace, gateway: ToolGateway, identity: IdentityContext, key: string, message: string): Promise<"delivered" | "already_delivered" | "pending" | "in_flight" | "blocked" | "evidence_mismatch"> {
     const evidence = (await this.readNoticeEvidence(tenantId, memorySpace, [key])).get(key);
     if (evidence && (evidence.tool_id !== "telegram" || evidence.action !== "notify")) return "evidence_mismatch";
     if (evidence?.status === "succeeded") return "already_delivered";
     const sent = await this.sendOwnerNotice(gateway, identity, key, message);
-    return sent === "sent" ? "delivered" : sent === "blocked" ? "blocked" : "pending";
+    return sent === "sent" ? "delivered" : sent === "failed" ? "pending" : sent;
   }
 
   /** UTC-kalenderdøgnet (DB-klokken) som `YYYY-MM-DD`: delt av alle døgntak, så de aldri bruker prosessklokken. */
@@ -1773,6 +1785,8 @@ export class SituationEngine {
         result.delivered += 1;
       } else if (sent === "blocked") {
         result.blocked = (result.blocked ?? 0) + 1;
+      } else if (sent === "in_flight") {
+        result.in_flight = (result.in_flight ?? 0) + 1;
       } else {
         result.pending += 1;
       }
@@ -1824,6 +1838,7 @@ export class SituationEngine {
       const sent = await this.sendOwnerNotice(gateway, identity, key, message);
       if (sent !== "sent") {
         if (sent === "blocked") result.blocked = (result.blocked ?? 0) + 1;
+        else if (sent === "in_flight") result.in_flight = (result.in_flight ?? 0) + 1;
         else result.pending += 1;
         return;
       }
@@ -1864,6 +1879,10 @@ export class SituationEngine {
       }
       if (outcome === "pending") {
         result.pending += 1;
+        continue;
+      }
+      if (outcome === "in_flight") {
+        result.in_flight = (result.in_flight ?? 0) + 1;
         continue;
       }
       if (outcome === "blocked") {
@@ -1929,7 +1948,8 @@ export class SituationEngine {
       // Den teller som ventende (`pending`, synlig i sveipen), ikke som et forsøk; ellers brukte fem slike eldste alle plassene i hver syklus og ingen nyere claim ble noen gang varslet.
       // Raden blir liggende i lesevinduet på 100 til den er avgjort eller claimen frigjøres (nøkkelen er bundet til claimens tidsstempel, så en ny claim får en ny nøkkel).
       if (evidence !== undefined && evidence.status !== "failed") {
-        result.pending += 1;
+        if (evidence.live) result.in_flight = (result.in_flight ?? 0) + 1;
+        else result.pending += 1;
         continue;
       }
       // Sendegrensen per syklus: høyst `MAX_STUCK_ACT_NOTICES_PER_CYCLE` sendeforsøk (vellykket eller ikke). Det som utsettes her står uendret i køen (ett varsel per claim, tas i neste syklus), og claims som hoppes over ovenfor (pause, fremmed bevis, allerede levert, ikke sendt automatisk på nytt) teller ikke.
@@ -1941,6 +1961,7 @@ export class SituationEngine {
       const sent = await this.sendOwnerNotice(gateway, identity, key, buildStuckActMessage(row.situation_id, row.domain, STUCK_ACT_NOTICE_AFTER_MINUTES));
       if (sent === "sent") result.stuck_notices = (result.stuck_notices ?? 0) + 1;
       else if (sent === "blocked") result.blocked = (result.blocked ?? 0) + 1;
+      else if (sent === "in_flight") result.in_flight = (result.in_flight ?? 0) + 1;
       else result.pending += 1;
     }
   }

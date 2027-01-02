@@ -264,6 +264,8 @@ export interface InformDeliveryResult {
   blocked?: number;
   /** WP-SYSFIX1: kun satt når > 0. Samme nektelse, men for en tenant eieren ikke er suveren i: bevisst, ikke en feil. Varslene blir stående i køen. */
   withheld?: number;
+  /** WP-WIRE1b: kun satt når > 0. Et annet kall (sveipet og signalsløperen går over samme tenant) holder en fersk reservasjon for varselet: verken levert eller feilet her; avgjøres av det kallet eller neste syklus. */
+  in_flight?: number;
   /** WP-SECFIX9: kun satt når > 0. Eksternt utløste forslag dekket av ETT samlevarsel denne syklusen (står i køen, aldri tapt). */
   summarised?: number;
   /** WP-SECFIX9: kun satt når > 0. Eksternt utløste forslag over avsendertaket som IKKE ble dekket (samlevarsel-taket per døgn er nådd): holdt til neste døgn, ikke en feil. */

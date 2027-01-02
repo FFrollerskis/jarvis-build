@@ -7,7 +7,7 @@ import type { ToolGateway } from "@jarvis/tool-gateway";
 import { ANOMALY_KEY_PREFIXES } from "./anomaly-detectors.ts";
 import { INFRA_DOMAIN, isActiveIncidentStatus, mapIncidentToCandidate } from "./infra-incident-bridge.ts";
 import { mapOpenLoopToCandidate } from "./open-loop-bridge.ts";
-import { SituationDetectionKeyConflictError, type SituationEngine } from "./service.ts";
+import { MAX_INFORM_DELIVERIES_PER_SWEEP, SituationDetectionKeyConflictError, type SituationEngine } from "./service.ts";
 import type { AutoActResult, InformDeliveryResult, SituationCandidateInput } from "./types.ts";
 
 /**
@@ -65,8 +65,16 @@ export interface SituationSweepDeps {
   gateway: ToolGateway;
   /** Identiteten leveranse og auto-ACT kjører under - MÅ ha `tenant_id`/`memory_space_id` lik sveipens (motoren avviser ellers, fail-closed). */
   identity: IdentityContext;
-  /** WP-WIRE1b: `false` hopper over auto-ACT (steg 4). UTELATT = som før. */
+  /**
+   * WP-WIRE1b: `false` hopper over auto-ACT (steg 4) og vurderer løkker og hendelser UTEN konfidens, så de aldri går lenger enn `inform`: en forslagsstatus herfra ville andre auto-ACT-runder (signalsløperen) kunne
+   * handle på. UTELATT = som før.
+   */
   autoAct?: boolean;
+  /**
+   * WP-WIRE1b: høyst så mange løkker får sitt FØRSTE varsel i én kjøring (en løkke uten situasjon, eller med en situasjon som aldri er varslet); resten tas en senere kjøring. Lav prioritet varsles aldri og teller ikke.
+   * Gjelder ikke hendelser og avvik. UTELATT = uten tak (uendret).
+   */
+  maxFirstNotices?: number;
   now?: () => number;
 }
 
@@ -85,6 +93,21 @@ const emptyDelivery = (): InformDeliveryResult => ({ delivered: 0, reconciled_fr
 const emptyAutoAct = (): AutoActResult => ({ attempted: 0, succeeded: 0, denied: 0, skipped: 0 });
 const describe = (err: unknown): string => (err instanceof Error ? `${err.name}:${err.message.slice(0, 120)}` : "unknown_error");
 const emptyResult = (): SituationSweepResult => ({ ingested: 0, identity_conflicts: 0, resolved_from_source: 0, delivery: emptyDelivery(), auto_act: emptyAutoAct(), errors: [] });
+
+/** WP-WIRE1b: uten auto-ACT fra sveipet vurderes kandidaten uten konfidens (motoren stopper da på `inform`). */
+function informOnly(candidate: SituationCandidateInput, deps: SituationSweepDeps): SituationCandidateInput {
+  if (deps.autoAct !== false) return candidate;
+  const copy = { ...candidate };
+  delete copy.confidence;
+  return copy;
+}
+
+/** WP-WIRE1b: ville denne løkken gi eierens FØRSTE varsel om saken (teller mot `maxFirstNotices`)? */
+async function isFirstNotice(tenantId: string, memorySpace: MemorySpace, deps: SituationSweepDeps, candidate: SituationCandidateInput): Promise<boolean> {
+  if (candidate.priority === "low") return false;
+  const existing = await deps.engine.findByDetectionKey(tenantId, memorySpace, candidate.detection_key);
+  return existing === null || existing.last_notified_at === null;
+}
 
 /** WP-WIRE1b: avvikskandidatene for eierens tenant, vurdert av motoren som alle andre (INFORM, domenepause og stille-regler gjelder). Aldri resolve: en avvikssituasjon lukkes av eieren. */
 async function ingestAnomalies(tenantId: string, memorySpace: MemorySpace, deps: SituationSweepDeps, result: SituationSweepResult, nowMs: number): Promise<void> {
@@ -129,10 +152,15 @@ export async function runSituationSweep(tenantId: string, memorySpace: MemorySpa
   // 1. INGEST
   try {
     const openLoops = await deps.openLoops.listOpenLoops(tenantId, memorySpace, "open");
+    let firstNotices = 0;
     for (const loop of openLoops) {
       try {
-        await deps.engine.evaluateCandidate(tenantId, memorySpace, mapOpenLoopToCandidate(loop), now());
+        const candidate = informOnly(mapOpenLoopToCandidate(loop), deps);
+        const first = deps.maxFirstNotices !== undefined && (await isFirstNotice(tenantId, memorySpace, deps, candidate));
+        if (first && firstNotices >= (deps.maxFirstNotices as number)) continue;
+        await deps.engine.evaluateCandidate(tenantId, memorySpace, candidate, now());
         result.ingested += 1;
+        if (first) firstNotices += 1;
       } catch (err) {
         if (err instanceof SituationDetectionKeyConflictError) {
           result.identity_conflicts += 1;
@@ -170,7 +198,7 @@ export async function runSituationSweep(tenantId: string, memorySpace: MemorySpa
       const active = incidents.filter((incident) => isActiveIncidentStatus(incident.status));
       for (const incident of active) {
         try {
-          await deps.engine.evaluateCandidate(tenantId, memorySpace, mapIncidentToCandidate(incident), now());
+          await deps.engine.evaluateCandidate(tenantId, memorySpace, informOnly(mapIncidentToCandidate(incident), deps), now());
           result.ingested += 1;
         } catch (err) {
           if (err instanceof SituationDetectionKeyConflictError) {
@@ -305,9 +333,15 @@ export interface SituationSweepAllDeps {
   ownerTenants?: readonly string[];
   /**
    * WP-WIRE1b: eierens egen person-tenant. Sveipet går over business-tenants (`jarvis_list_business_tenant_ids`), så uten denne får eieren aldri et varsel fra sveipet. UTELATT = uendret. Gis av main.ts KUN med
-   * `JARVIS_SITUATION_OWNER_TENANT=on`. Legges tenanten til her (den er ikke alt en business-tenant), får den samme vurdering, samme INFORM-vei, domenepause og stille-regler, men ALDRI auto-ACT fra sveipet: kun varsel.
+   * `JARVIS_SITUATION_OWNER_TENANT=on`. Legges tenanten til her (den er ikke alt en business-tenant), får den samme INFORM-vei, domenepause og stille-regler, men kandidatene vurderes uten konfidens (aldri forslag eller
+   * handling), sveipet kjører aldri auto-ACT for den, og høyst `MAX_INFORM_DELIVERIES_PER_SWEEP` løkker får sitt første varsel per kjøring.
    */
   ownerTenant?: string;
+  /**
+   * WP-WIRE1b: deterministisk løkkedeteksjon for eierens tenant FØR ingest - samme `runSweep` som `business-open-loop-sweep` kjører for business-tenants (den går ikke over eierens tenant) - så gjorte saker lukkes og
+   * ikke varsles. Kalles kun når `ownerTenant` legges til her. Feiler den, tas ingen åpne løkker inn i denne kjøringen.
+   */
+  detectOwnerLoops?: (tenantId: string, memorySpace: MemorySpace) => Promise<unknown>;
   /**
    * WP-WIRE1b: avvikskilden (`JARVIS_SITUATION_ANOMALY=on`). Uten `ownerTenant` går sveipet kun over business-tenants: da får kildens tenant et eget, snevert avvikssteg i SAMME daglige jobb (kun avvik og varslene for dem).
    */
@@ -315,6 +349,11 @@ export interface SituationSweepAllDeps {
   memorySpace?: MemorySpace;
   now?: () => number;
 }
+
+/** WP-WIRE1b: leseren uten åpne løkker (løste leses som før, så situasjoner fortsatt kan løses). */
+const withoutOpenLoops = (reader: OpenLoopReader): OpenLoopReader => ({
+  listOpenLoops: async (tenantId, memorySpace, status) => (status === "open" ? [] : reader.listOpenLoops(tenantId, memorySpace, status))
+});
 
 export async function runSituationSweepForAllTenants(pool: pg.Pool, deps: SituationSweepAllDeps): Promise<Record<string, SituationSweepResult>> {
   const memorySpace = deps.memorySpace ?? "business";
@@ -333,17 +372,28 @@ export async function runSituationSweepForAllTenants(pool: pg.Pool, deps: Situat
     try {
       await inOrgRuntime("situation-sweep", tenantId, async () => {
         const extra = added.includes(tenantId);
+        const ownerStep = extra && tenantId === deps.ownerTenant;
+        let detectionError: string | undefined;
+        if (ownerStep && deps.detectOwnerLoops) {
+          try {
+            await deps.detectOwnerLoops(tenantId, memorySpace);
+          } catch (err) {
+            detectionError = describe(err);
+          }
+        }
         const sweepDeps: SituationSweepDeps = {
-          openLoops: deps.openLoops,
+          openLoops: detectionError === undefined ? deps.openLoops : withoutOpenLoops(deps.openLoops),
           ...(deps.incidents ? { incidents: deps.incidents } : {}),
           ...(deps.anomalies ? { anomalies: deps.anomalies } : {}),
           engine: deps.engine,
           gateway: deps.gateway,
           identity: deps.identityFor(tenantId, memorySpace),
           ...(extra ? { autoAct: false } : {}),
+          ...(ownerStep ? { maxFirstNotices: MAX_INFORM_DELIVERIES_PER_SWEEP } : {}),
           ...(deps.now ? { now: deps.now } : {})
         };
-        const swept = extra && tenantId !== deps.ownerTenant ? await runAnomalyOnly(tenantId, memorySpace, sweepDeps) : await runSituationSweep(tenantId, memorySpace, sweepDeps);
+        const swept = extra && !ownerStep ? await runAnomalyOnly(tenantId, memorySpace, sweepDeps) : await runSituationSweep(tenantId, memorySpace, sweepDeps);
+        if (detectionError !== undefined) swept.errors.unshift(`detect:${detectionError}`);
         const blocked = swept.delivery.blocked ?? 0;
         if (blocked > 0 && deps.ownerTenants !== undefined && !deps.ownerTenants.includes(tenantId)) {
           delete swept.delivery.blocked;
