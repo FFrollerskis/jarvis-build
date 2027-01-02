@@ -159,7 +159,7 @@ Alle krever i tillegg: kallerens sesjon i **hjemtenanten**, eksisterende, ikke t
 - Epokene leses **før** virksomhetene vurderes: alt som endres etterpå gjør grantet foreldet ved neste verifikasjon.
 - Grantet bindes til sesjonsgrantets `grant_id` (ikke samtalesesjonen) og enhetsnøkkelens avtrykk, og lever aldri lenger enn sesjonsgrantet.
 - `navigate`: verifisering (signatur, besittelsesbevis, epoker, tilstand, engangsforbruk) og deretter en **ny full kontroll** før oversikt og et rotert grant gis. Feiler den, gis ingen av delene; det brukte grantet forblir brukt.
-- Utstedernøkkelen er en prosessflyktig Ed25519-nøkkel (aldri lagret, logget, eksportert eller i miljøet). Omstart ugyldiggjør alle grants (de lever høyst 5 minutter); et ekte grant fra før en omstart meldes da som ugyldig signatur (kjent grense).
+- Utstedernøkkelen er en prosessflyktig Ed25519-nøkkel (aldri lagret, logget, eksportert eller i miljøet). Omstart ugyldiggjør alle grants (de lever høyst 5 minutter); et ekte grant fra før en omstart meldes da som ugyldig signatur (kjent grense). **Del c må konstruere tjenesten én gang per prosess** (en instans per forespørsel ville avvise alle grants); med flere api-prosesser gjelder et grant bare i prosessen som utstedte det.
 - Avslag gis med en intern årsakskode og revideres i hjemtenanten (`empire.*`); mistenkt forfalskning, tyveri og gjenbruk gir i tillegg en `security_event`. **Årsaken og hendelsen skal aldri til klienten** (del c) og varsling må kobles der. Ratebegrensning mangler (del c).
 
 ### 9.3 Kilde -> signal (det som gjør et utstedt grant ugyldig med en gang)
