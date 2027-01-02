@@ -241,8 +241,8 @@ describe("modellveien får aldri journalen (kun eierens HTTP-rute)", () => {
   it("HTTP-merket settes kun ett sted i produksjonskoden: i `/control`-ruten i server.ts", () => {
     const root = join(HERE, "..", "..", "..");
     // Et sted som SETTER merket (egenskap, tilordning eller kortform) - ikke lesing (`context.resultAudience`), ikke typedeklarasjonen (`resultAudience?:`) og ikke gatewayens videreføring av kallerens verdi.
-    // Også `x.resultAudience = …` og `["resultAudience"]: …`; av gatewayens videreføring unntas kun selve uttrykket, aldri resten av linjen.
-    const setter = /(?<!\w)resultAudience["'`\]]*\s*(?::|=(?!=))|(?<![.\w])resultAudience\s*[,}]/;
+    // Også `x.resultAudience = …` (med `??=`, `||=`, `&&=`) og `["resultAudience"]: …`; av gatewayens videreføring unntas kun selve uttrykket, aldri resten av linjen.
+    const setter = /(?<!\w)resultAudience["'`\]]*\s*(?::|(?:\?\?|\|\||&&)?=(?!=))|(?<![.\w])resultAudience\s*[,}]/;
     const hits: string[] = [];
     const walk = (dir: string): void => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
