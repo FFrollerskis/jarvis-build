@@ -10,9 +10,10 @@ import { SYNTHETIC_RULES, syntheticWaiver } from "../support/synthetic.ts";
  * Hvert regelbrudd har et rødbevis mot et SYNTETISK repo i minnet, så rødbevisene avhenger verken av dagens rader, av datoen eller av hvilke typer som har en skriver i dag.
  */
 // WP-CI1b: `CorrectionReceived` har fått en produsent i drift (eierrettelsen), så produsent-unntaket er borte: 49 -> 48.
+// WP-DX1b: `TaskCompleted` har fått produsent (køens terminalkrok) og konsument (ci.experience-ledger): 48 -> 46.
 const PINNED = {
-  waivedSides: 48,
-  digest: "66e1f850daf8381ecc8a7e14dd282e3b3d8017475b004cbfc6290064ab0a992f"
+  waivedSides: 46,
+  digest: "90ef95d880a40e92aab1f52422895352d6209dd52fd612924c23d96fa229733a"
 };
 
 const register = readConfig<EventRegister>("event-waivers.json");

@@ -62,7 +62,8 @@
     { "job": "telephony-sweep", "test": "modules/telephony/test/wpjx5a-outbound-db.test.ts", "calls": ["sweepTelephony"] },
     { "job": "knowledge-gap-detect", "test": "modules/knowledge-gap/test/knowledge-gap-db.test.ts", "calls": ["runKnowledgeGapDetection"] },
     { "job": "knowledge-gap-sweep", "test": "modules/knowledge-gap/test/knowledge-gap-db.test.ts", "calls": ["sweepKnowledgeGaps"] },
-    { "job": "incident-producers", "test": "apps/api/test/wpwire1a-incident-producers-flight.test.ts", "calls": ["startApiIncidentProducers"] }
+    { "job": "incident-producers", "test": "apps/api/test/wpwire1a-incident-producers-flight.test.ts", "calls": ["startApiIncidentProducers"] },
+    { "job": "experience-event-consumer", "test": "apps/api/test/wpdx1b-consumer-db.test.ts", "calls": ["createEventConsumers"] }
   ],
   "other_jobs": [
     { "job": "job-runner-sweep", "file": "ops/job-runner/server.mjs", "test": "ops/job-runner/test/lifecycle.test.mjs", "calls": ["sweep"] }

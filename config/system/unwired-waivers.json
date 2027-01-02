@@ -166,7 +166,7 @@
   "components": [
     { "id": "client.mobile", "reason": "Swift-klienten har ikke bygg eller utrulling i dette repoet; ingen importgraf kan bevise at den er koblet.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31" },
     { "id": "core.erasure", "reason": "Programindeksen fører slettetjenesten som ikke koblet, men den kobles i main.ts bak flagg: indeksen er foreldet og må oppdateres.", "owner_wp": "UNASSIGNED", "expires": "2027-03-31" },
-    { "id": "dx.correlation", "reason": "Typene og hjelperne importeres, men ingen kallsted stempler korrelasjon (trace/span) ennå.", "owner_wp": "WP-DX1b", "expires": "2027-06-30" },
+    { "id": "dx.correlation", "reason": "Kun TaskCompleted-produsenten (WP-DX1b del a) stempler spor-id (avledet av jobb-id). Korrelasjonsbæreren og stemplingen i gateway, server, samtale, modellkall, planlegger og worker er del b.", "owner_wp": "WP-DX1b", "expires": "2027-06-30" },
     { "id": "dx.error-codes", "reason": "Katalogen importeres av kontraktene, men ingen kjørende kodevei bruker kodene ennå.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31" },
     { "id": "ev.capability-registry", "reason": "Registeret over lærte evner er bygget, men ikke koblet til gateway eller tjeneste.", "owner_wp": "WP-EV18b", "expires": "2027-06-30" },
     { "id": "ex.expertise-core", "reason": "Ekspertisekjernen er bare delvis nådd (via ekspertregisteret); lag og finansiering har ingen kjørende bruker.", "owner_wp": "UNASSIGNED", "expires": "2027-06-30" },
