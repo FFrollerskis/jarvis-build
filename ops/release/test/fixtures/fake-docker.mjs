@@ -44,6 +44,18 @@ const interpolate = (text, env) => text.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?:
   return value ?? "";
 });
 
+/**
+ * Som compose: et kort volum gjøres om til lang form, og en relativ kilde for en bind-montering til en absolutt sti (begge visninger). Uinterpolert tolkes en kilde som verken starter med «.» eller «/»
+ * (f.eks. et uttrykk) som et navngitt volum.
+ */
+function longVolume(volume, dir) {
+  if (typeof volume !== "string") return volume.type === "bind" && /^\.{1,2}(\/|$)/.test(volume.source) ? { ...volume, source: resolve(dir, volume.source) } : volume;
+  const [source, target, mode] = volume.split(/:(?![^{}]*\})/);
+  if (target === undefined) return volume;
+  const bind = source.startsWith(".") || source.startsWith("/");
+  return { type: bind ? "bind" : "volume", source: bind ? resolve(dir, source) : source, target, ...(mode === "ro" ? { read_only: true } : {}) };
+}
+
 /** `resolve: false` etterligner `config --no-interpolate`: uttrykkene står igjen og `env_file` beholdes som egen liste (slås IKKE inn i `environment`). */
 function model(files, envPath, projectArg, { resolve: resolved = true } = {}) {
   const env = { ...envFile(envPath), ...process.env };
@@ -59,6 +71,7 @@ function model(files, envPath, projectArg, { resolve: resolved = true } = {}) {
   const deep = (v) => (Array.isArray(v) ? v.map(deep) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)])) : typeof v === "string" && resolved ? interpolate(v, env) : v);
   const services = deep(merged.services);
   for (const service of Object.values(services)) {
+    if (service.volumes) service.volumes = service.volumes.map((volume) => longVolume(volume, dir));
     if (service.build) service.build = { ...service.build, context: resolve(dir, service.build.context) };
     if (!service.env_file) continue;
     const paths = [service.env_file].flat().map((p) => resolve(dir, typeof p === "string" ? p : p.path));
@@ -326,7 +339,9 @@ function compose(state, argv) {
   const m = model(files, envPath, project, { resolve: !raw });
   if (command === "config") {
     state.configCalls = [...(state.configCalls ?? []), { files: m.files, buildSha: process.env.JARVIS_BUILD_SHA ?? null, raw }];
-    process.stdout.write(JSON.stringify({ name: m.name, services: m.services, networks: m.networks, volumes: m.volumes, configs: m.configs, secrets: m.secrets }));
+    // Som compose: tjenester bak en profil er med uinterpolert, men ikke i den ferdig rendrede visningen.
+    const services = raw ? m.services : Object.fromEntries(Object.entries(m.services).filter(([, service]) => !service.profiles?.length));
+    process.stdout.write(JSON.stringify({ name: m.name, services, networks: m.networks, volumes: m.volumes, configs: m.configs, secrets: m.secrets }));
     return;
   }
   if (command === "build") return build(state, m, rest);

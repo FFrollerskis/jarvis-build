@@ -163,7 +163,8 @@ export function createEngine(deps) {
     refuseIf("release_plane_change_requires_manual_update", releasePlaneEnvChanges(views));
     refuseIf("new_host_variable_requires_manual_update", newHostVariables(raw.before, raw.after));
     const composeDir = posix.dirname(composeRel[0]);
-    await checkInfra(lkgSha, head, [...new Set([...referencedRepoPaths(raw.before, composeDir), ...referencedRepoPaths(raw.after, composeDir)])]);
+    // Også de rendrede visningene: en kilde bak et uttrykk er uinterpolert bare et navn, og profil-tjenester finnes bare uinterpolert.
+    await checkInfra(lkgSha, head, [...new Set(views.flat().flatMap((view) => referencedRepoPaths(view, composeDir)))]);
     return services;
   }
 

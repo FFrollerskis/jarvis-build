@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ROLLBACK_REASONS as REGISTER_REASONS } from "../../../modules/self-modification/src/evolution/release-register.ts";
+import { referencedRepoPaths } from "../lib/compose-guard.mjs";
 import { canonicalConfig, configHash, offsiteStatus, servicesOf } from "../lib/engine.mjs";
 import { createGit } from "../lib/git.mjs";
 import { jsonLine, refusalCodes } from "../lib/register.mjs";
@@ -103,6 +104,16 @@ describe("svar fra registeret", () => {
     const stdout = `migrate_effective_db_user=x\n{"msg":"release_lkg","n":1}\n{ikke json\n{"msg":"annet"}\n{"msg":"release_lkg","n":2}\n`;
     expect(jsonLine(stdout, "release_lkg")).toMatchObject({ n: 2 });
     expect(jsonLine(stdout, "mangler")).toBeNull();
+  });
+});
+
+describe("filer oppsettet viser til", () => {
+  it("bind-kilder gjenkjennes både relativt og som absolutte stier under repoet (slik compose rendrer dem)", () => {
+    const service = (source) => ({ services: { api: { volumes: [{ type: "bind", source, target: "/x" }] } } });
+    expect(referencedRepoPaths(service("../../config/local/app.conf"), "infra/local")).toEqual(["config/local/app.conf"]);
+    expect(referencedRepoPaths(service("<root>/config/local/app.conf"), "infra/local")).toEqual(["config/local/app.conf"]);
+    expect(referencedRepoPaths(service("/utenfor/repoet"), "infra/local")).toEqual([]);
+    expect(referencedRepoPaths({ services: { api: { volumes: [{ type: "volume", source: "data", target: "/x" }] } } }, "infra/local")).toEqual([]);
   });
 });
 

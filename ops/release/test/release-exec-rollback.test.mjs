@@ -85,6 +85,19 @@ describe.skipIf(process.platform === "win32")("release-exec: hva rollback angrer
     expect(readState(world, "running.json")).not.toHaveProperty("displaced");
   });
 
+  it("en stoppet container med riktig image er ikke «kjører allerede»: rollback starter den igjen", async () => {
+    const { world, lkgImages } = await host();
+    await shipped(world, "canary");
+    expect((await world.run(["rollback", ...APPLY])).code).toBe(0);
+    const before = world.containerIds();
+    world.setDocker((state) => { state.containers.worker[0].status = "exited"; });
+    const again = await world.run(["rollback", ...APPLY]);
+    expect(again.code, again.all).toBe(0);
+    expect(again.stdout).not.toContain("ingenting å gjøre");
+    expect(world.running()).toEqual(lkgImages);
+    expect(world.containerIds().worker).not.toEqual(before.worker);
+  });
+
   /** Ny utgivelse der api blir usunn: feiler ETTER byttet, så utføreren ruller automatisk tilbake. */
   const unhealthy = (world) => next(world, "canary", { "apps/api/behaviour.json": { health: { api: "unhealthy" } } });
   const failedDeploy = async (world) => {

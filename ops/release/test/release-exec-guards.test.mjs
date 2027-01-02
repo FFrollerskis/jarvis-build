@@ -125,6 +125,26 @@ describe.skipIf(process.platform === "win32")("release-exec: compose-vaktene er 
     expect(builds(world)).toBe(built);
   });
 
+  it("en tjeneste bak en profil syns bare uinterpolert, og en ny slik går manuell vei", async () => {
+    const world = await host();
+    const built = builds(world);
+    const { result } = await tryRelease(world, compose((s) => { s.debug = { image: "registry.example.invalid/x/debug:1", profiles: ["ops"] }; }));
+    expect(result.code, result.all).toBe(3);
+    expect(result.stderr).toContain("infra_change_requires_manual_update");
+    expect(result.stderr).toContain("tjeneste debug");
+    expect(builds(world)).toBe(built);
+  });
+
+  it("endret innhold i en fil montert gjennom en variabel går også manuell vei", async () => {
+    const doc = composeDoc();
+    doc.services.api.volumes = ["${APP_CONF:-../../config/local/app.conf}:/app/app.conf:ro"];
+    const world = await host({ "infra/local/docker-compose.yml": doc, "config/local/app.conf": "a=1\n" });
+    const { result } = await tryRelease(world, { "config/local/app.conf": "a=2\n" });
+    expect(result.code, result.all).toBe(3);
+    expect(result.stderr).toContain("infra_change_requires_manual_update");
+    expect(result.stderr).toContain("config/local/app.conf");
+  });
+
   it("en bokstavelig miljøverdi i en bygd tjeneste slipper gjennom vaktene", async () => {
     const world = await host();
     const { result } = await tryRelease(world, compose((s) => { s.api.environment.JARVIS_NEW_FLAG = "on"; }), []);
