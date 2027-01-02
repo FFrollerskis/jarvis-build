@@ -92,6 +92,7 @@ describe("MCE2 epokekilden", () => {
     await authorityPolicy(one);
     await authorityPolicy(one);
     await lockPolicy(two);
+    await q("UPDATE organizations SET security_tier = 'elevated' WHERE tenant_id = $1", [one]);
     await setLifecycle(db.adminPool, two, "active", "suspended");
     await setLifecycle(db.adminPool, two, "suspended", "active");
     await registerConnection(db.adminPool, one, "neonomics");
@@ -100,8 +101,8 @@ describe("MCE2 epokekilden", () => {
     expect(next.epochs).toEqual({
       membership_epoch: (await membershipEpoch(w.owner, one)) + (await membershipEpoch(w.owner, two)),
       tier_epoch: (await tierEpoch(one)) + (await tierEpoch(two)),
-      // (authority 2 + lås 1) + (lås 1)
-      policy_epoch: 4,
+      // (authority 2 + lås 1 + ett endret Company Lock-nivå) + (lås 1)
+      policy_epoch: 5,
       // sammensetning 2 + to livssyklushendelser
       empire_epoch: (await compositionEpoch(w.home)) + 2
     });

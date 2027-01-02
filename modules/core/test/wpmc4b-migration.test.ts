@@ -238,8 +238,10 @@ describe("A: oppover fra skjemaet FØR 167/168 (eksisterende rader er uberørt)"
   });
 
   it("organisasjoner og session_grants er BYTE-IDENTISKE med før (kun den nye kolonnen finnes), og ingen annen eksisterende tabell har mistet eller fått rader", async () => {
-    const orgs = (await admin.query("SELECT * FROM organizations ORDER BY org_id")).rows;
-    expect(orgs).toEqual(legacyOrgs);
+    const orgs = (await admin.query("SELECT * FROM organizations ORDER BY org_id")).rows as Array<Record<string, unknown>>;
+    // Migrasjon 192 (senere) legger til Company Lock-nivåets revisjonsteller: eksisterende rader får 0, og ingen annen kolonne er rørt.
+    expect(orgs.map((row) => row["security_tier_revision"])).toEqual(orgs.map(() => "0"));
+    expect(orgs.map((row) => Object.fromEntries(Object.entries(row).filter(([column]) => column !== "security_tier_revision")))).toEqual(legacyOrgs);
     const grants = (await admin.query("SELECT * FROM session_grants ORDER BY grant_id")).rows;
     expect(grants.map((g) => ({ ...g, last_seen_at: undefined }))).toEqual(legacyGrants.map((g) => ({ ...g, last_seen_at: undefined })));
     expect(grants.every((g) => g.last_seen_at === null)).toBe(true);

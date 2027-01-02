@@ -187,6 +187,26 @@ describe("192: sammensetningen og epoken", () => {
   });
 });
 
+describe("192: Company Lock-nivåets revisjonsteller", () => {
+  const revision = async (): Promise<number> => Number((await rows<{ value: string }>("SELECT security_tier_revision AS value FROM organizations WHERE tenant_id = $1", [ENT]))[0]?.value);
+  const write = (set: string): Promise<pg.QueryResult> => db.adminPool.query(`UPDATE organizations SET ${set} WHERE tenant_id = $1`, [ENT]);
+
+  it("øker med 1 kun når nivået endres, og kan aldri skrives direkte (heller ikke av admin); runtime kan ikke oppdatere organisasjonen", async () => {
+    expect(await revision()).toBe(0);
+    await write("security_tier = 'high'");
+    await write("security_tier = 'high'");
+    await write("name = name");
+    expect(await revision()).toBe(1);
+    await write("security_tier = NULL");
+    expect(await revision()).toBe(2);
+    for (const set of ["security_tier_revision = 0", "security_tier = 'elevated', security_tier_revision = 9"]) {
+      await expect(write(set), set).rejects.toThrow(/security_tier_revision_not_writable/);
+    }
+    expect(await revision()).toBe(2);
+    expect((await rows<{ ok: boolean }>("SELECT has_column_privilege('jarvis_app', 'organizations', 'security_tier_revision', 'UPDATE') AS ok"))[0]?.ok).toBe(false);
+  });
+});
+
 describe("192: engangsposten for et grant", () => {
   it("kun forbruk og tilbakekall, hver én gang; alle andre felt uforanderlige", async () => {
     const jti = await insertGrant();

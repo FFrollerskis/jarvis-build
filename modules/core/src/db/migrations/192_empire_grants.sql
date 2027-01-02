@@ -1,5 +1,5 @@
 -- WP-MCE2 (HF4 MC-Empire del b): EMPIRE (eierens sammensetning av egne virksomheter), sammensetningshistorikken og ENGANGSposten for et navigasjonsbevis (grant). SOVENDE: ingen empire-kode leser eller skriver tabellene uten empire-flagget fra del a (den logiske sikkerhetskopien tar sammensetningen med uansett).
--- Forover-only: kun CREATE og ett additivt UNIQUE på session_grants; ingen DROP/RENAME/UPDATE av eksisterende data.
+-- Forover-only: kun CREATE, ett additivt UNIQUE på session_grants og én additiv kolonne med egen trigger på organizations (Company Lock-nivåets revisjonsteller, nederst); ingen DROP/RENAME/UPDATE av eksisterende data.
 --
 -- jarvis-class: empires ORG_OWNED
 -- jarvis-class: empire_entities ORG_OWNED
@@ -217,3 +217,20 @@ GRANT SELECT, INSERT ON empire_entities TO jarvis_app;
 GRANT UPDATE (removed_at, removed_by, removed_session_id) ON empire_entities TO jarvis_app;
 GRANT SELECT, INSERT ON empire_grants TO jarvis_app;
 GRANT UPDATE (consumed_at, revoked_at, revoked_by) ON empire_grants TO jarvis_app;
+
+-- Company Lock-nivået (`organizations.security_tier`) inngår i navigasjonsbevisets policyepoke: en endret verdi gjør utstedte bevis foreldet. Telleren er MONOTON og databasens egen (kun denne triggeren øker den; en direkte skriving avvises, som
+-- `person_tenants.membership_epoch`), så A -> B -> A aldri gjør et gammelt bevis gyldig igjen. Ingen ny rettighet: runtime har fortsatt kun SELECT, INSERT på organizations. Står sist, så ALTER-låsen på organizations holdes kortest mulig.
+ALTER TABLE organizations ADD COLUMN security_tier_revision bigint NOT NULL DEFAULT 0;
+
+CREATE FUNCTION jarvis_empire_org_tier_revision() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  IF NEW.security_tier_revision IS DISTINCT FROM OLD.security_tier_revision THEN
+    RAISE EXCEPTION 'security_tier_revision_not_writable: %', OLD.tenant_id USING ERRCODE = '23514';
+  END IF;
+  IF NEW.security_tier IS DISTINCT FROM OLD.security_tier THEN
+    NEW.security_tier_revision := OLD.security_tier_revision + 1;
+  END IF;
+  RETURN NEW;
+END
+$$;
+CREATE TRIGGER organizations_security_tier_revision BEFORE UPDATE ON organizations FOR EACH ROW EXECUTE FUNCTION jarvis_empire_org_tier_revision();

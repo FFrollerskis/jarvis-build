@@ -70,12 +70,13 @@ export function grantRole(facts: EntityFacts): string {
   return effectiveOrgRoles({ role: facts.role, org_roles: facts.org_roles })[0] ?? "member";
 }
 
-/** Policyepoken for virksomheten: nyeste authority-policy + nyeste lock-policy (begge append-only og versjonerte). */
+/** Policyepoken for virksomheten: nyeste authority-policy + nyeste lock-policy (begge append-only og versjonerte) + Company Lock-nivåets monotone revisjonsteller (øker ved hver endring av `organizations.security_tier`). */
 export async function readPolicyVersionSum(pool: pg.Pool, entityId: string): Promise<number> {
   return withTenantTransaction(pool, entityId, async (client) => {
     const result = await client.query(
       `SELECT COALESCE((SELECT max(version) FROM authority_policies WHERE tenant_id = $1), 0)::bigint
-            + COALESCE((SELECT max(version) FROM org_lock_policies WHERE tenant_id = $1), 0)::bigint AS total`,
+            + COALESCE((SELECT max(version) FROM org_lock_policies WHERE tenant_id = $1), 0)::bigint
+            + COALESCE((SELECT security_tier_revision FROM organizations WHERE tenant_id = $1), 0)::bigint AS total`,
       [entityId]
     );
     return Number((result.rows[0] as { total: string }).total);

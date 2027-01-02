@@ -1,7 +1,7 @@
 import { generateKeyPairSync, sign } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DEFAULT_ORG_LOCK_POLICY, EXTERNAL_TENANT_POLICY_TEMPLATE, IdentityContextSchema, authorityPolicyDigest, orgLockPolicyDigest } from "@jarvis/contracts";
-import { SecretRefRegistry, SessionGrantService } from "@jarvis/core";
+import { CompanyLockAdminService, SecretRefRegistry, SessionGrantService } from "@jarvis/core";
 import { empireGrantSigningBytes } from "@jarvis/empire";
 import { createEmpireService, applyOwnerTierChange, readTierView, type EmpireGrant, type NavigateOutcome } from "../src/index.ts";
 import { TEST_CATALOG, addMember, registerConnection, seedBusiness, setLifecycle, startTierDb, type TierDb } from "./support/db.ts";
@@ -400,6 +400,11 @@ describe("MCE2 hendelsesmatrisen: NESTE navigasjon nektes straks", () => {
           authorityPolicyDigest(EXTERNAL_TENANT_POLICY_TEMPLATE)
         ])
     },
+    {
+      name: "virksomhetens Company Lock-nivå endres",
+      reason: "stale_policy_epoch",
+      apply: (w) => new CompanyLockAdminService({ adminPool: db.adminPool }).setTier({ tenant_id: w.entities[0] as string, tier: "high" })
+    },
     { name: "virksomheten suspenderes", reason: "stale_empire_epoch", apply: (w) => setLifecycle(db.adminPool, w.entities[0] as string, "active", "suspended") },
     { name: "virksomheten fjernes fra empiren", reason: "stale_empire_epoch", apply: (w) => w.service.removeEntity(w.caller, { entity_id: w.entities[0] }) },
     { name: "enheten tilbakekalles", reason: "device_revoked", apply: (w) => q("UPDATE devices SET trust_state = 'revoked', revoked_at = now() WHERE device_id = $1", [w.device]) },
@@ -432,6 +437,21 @@ describe("MCE2 hendelsesmatrisen: NESTE navigasjon nektes straks", () => {
       await w.killSwitch.deactivateDurable(w.owner);
     }
     expect((await w.navigate(grant)).ok).toBe(true);
+  });
+
+  it("et Company Lock-nivå som endres og settes tilbake gjør fortsatt grantet foreldet; samme verdi én gang til gjør det ikke", async () => {
+    const w = await world("laasniva");
+    const [one] = w.entities as [string];
+    const lock = new CompanyLockAdminService({ adminPool: db.adminPool });
+    const setTier = async (tier: "standard" | "high"): Promise<unknown> => lock.setTier({ tenant_id: one, tier });
+    expect(await setTier("high")).toMatchObject({ ok: true, changed: true });
+    const grant = await w.issue();
+    expect(await setTier("standard")).toMatchObject({ ok: true, changed: true });
+    expect(await setTier("high")).toMatchObject({ ok: true, changed: true });
+    await denied(w, grant, "stale_policy_epoch");
+    const fresh = await w.issue();
+    expect(await setTier("high")).toMatchObject({ ok: true, changed: false });
+    expect((await w.navigate(fresh)).ok).toBe(true);
   });
 
   it("en virksomhet som ikke er en del av grantet påvirker bare empire-epoken (sammensetningen) og ingenting annet", async () => {
