@@ -171,12 +171,15 @@ describe("det daglige situasjonssveipet og eierens egen tenant (ekte main.ts)", 
     const oslo = (daysAgo: number): string => new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Oslo" }).format(new Date(Date.now() - daysAgo * DAY_MS));
     const job = (name: string, daysAgo: number) =>
       admin.query("INSERT INTO scheduler_state (job_name, run_date, claimed_by, completed_at) VALUES ($1, $2, 'seed', now() - make_interval(days => $3::int))", [name, oslo(daysAgo), daysAgo]);
-    await job("business-open-loop-sweep", 3); // stilnet: sist fullført for tre døgn siden
-    await job("memory-retention-sweep", 2); // andre jobber kjørte døgnene etter (prosessen var oppe)
-    await job("memory-retention-sweep", 1);
-    await job("wire1b-ukjent-jobb", 9); // aldri registrert av prosessen
+    const failedRun = (name: string, daysAgo: number) =>
+      admin.query("INSERT INTO scheduler_state (job_name, run_date, claimed_by, attempts) VALUES ($1, $2, 'seed', 4)", [name, oslo(daysAgo)]);
+    await job("business-open-loop-sweep", 3); // stilnet: sist fullført for tre døgn siden ...
+    await failedRun("business-open-loop-sweep", 1); // ... og forsøkt uten å fullføre i går (prosessen gikk)
+    await job("memory-retention-sweep", 1); // en frisk jobb
+    await job("wire1b-ukjent-jobb", 9); // aldri registrert av prosessen, ellers i samme tilstand
+    await failedRun("wire1b-ukjent-jobb", 1);
     // Den stilnede jobben får ikke kjøre i dag (forsøkene er brukt opp), så den forblir stilnet gjennom hele testen.
-    await admin.query("INSERT INTO scheduler_state (job_name, run_date, claimed_by, attempts) VALUES ('business-open-loop-sweep', $1, 'seed', 4)", [oslo(0)]);
+    await failedRun("business-open-loop-sweep", 0);
 
     const anomalies = (messages: string[]): string[] => messages.filter((m) => m.includes("AI-bruken") || m.includes("har ikke fullført"));
     const startCount = (await sent()).length;

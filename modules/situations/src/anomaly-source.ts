@@ -11,7 +11,7 @@ import type { SituationCandidateInput } from "./types.ts";
  *  - `cost_events` for den ene tenanten (tenant-RLS og eksplisitt filter), kun NOK, sum av `amount_ore` per UTC-døgn for de siste 31 døgnene;
  *  - `scheduler_state` for jobbnavnene DENNE prosessen faktisk har registrert (`jobNames`), siste fullføring pr. jobb. Worker-jobber er ikke med.
  * To regler i tillegg til detektorenes egne:
- *  a) en jobb regnes kun som stilnet når en ANNEN registrert jobb har fullført en hel dag etter jobbens siste kjøring; ellers var prosessen nede, og ingen alarm reises (nedetid gir ikke en vegg av falske varsler);
+ *  a) en jobb regnes kun som stilnet når den selv ble FORSØKT i går eller i forgårs uten å fullføre (da gikk prosessen, og jobben var slått på). Nedetid, og en jobb som nylig er slått på igjen (ingen forsøk mens den var av), gir derfor aldri alarm;
  *  b) en episode (samme `detection_key`) som alt er varslet eller løst av eieren mates aldri inn igjen; ellers åpner neste sveip den på nytt og varsler hver dag. En episode som stille timer holdt tilbake mates inn.
  * Resultatet er KUN informasjon: kandidatene har ingen konfidens og kan aldri gå lenger enn `inform`.
  */
@@ -52,13 +52,12 @@ async function staleJobCandidates(options: AnomalySourceOptions, nowMs: number):
   const names = [...new Set(options.jobNames())];
   if (names.length === 0) return [];
   const { rows } = await options.pool.query<{ job_name: string; last_completed_at: Date }>(
-    `WITH done AS (
-       SELECT job_name, run_date, completed_at FROM scheduler_state WHERE job_name = ANY($1::text[]) AND completed_at IS NOT NULL
-     ), last AS (
-       SELECT job_name, max(completed_at) AS last_completed_at, max(run_date) AS last_run_date FROM done GROUP BY job_name
+    `WITH last AS (
+       SELECT job_name, max(completed_at) AS last_completed_at, max(run_date) AS last_run_date FROM scheduler_state
+        WHERE job_name = ANY($1::text[]) AND completed_at IS NOT NULL GROUP BY job_name
      )
      SELECT l.job_name, l.last_completed_at FROM last l
-      WHERE EXISTS (SELECT 1 FROM done d WHERE d.job_name <> l.job_name AND d.run_date > l.last_run_date AND d.run_date < $2::date)
+      WHERE EXISTS (SELECT 1 FROM scheduler_state s WHERE s.job_name = l.job_name AND s.run_date > l.last_run_date AND s.run_date >= $2::date - 2 AND s.run_date < $2::date)
       ORDER BY l.job_name`,
     [names, dayIn(nowMs, options.timeZone ?? "Europe/Oslo")]
   );

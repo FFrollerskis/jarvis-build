@@ -34,7 +34,7 @@ Deterministisk, uten modellkall, i samme transaksjon som skrivingen (`modules/me
 
 **Søket** (`MemoryRetriever.search`) utvider ett hopp fra topptreffene, kun til aktive minner i rommene søket har lov til; utvidede treff merkes `via: link`/`relation`. `co_mentioned` gjør altså at et treff kan hente med seg et annet aktivt minne om samme entiteter i samme tenant og område. Søket filtrerer heller ikke på person (uendret).
 
-**Sletting:** person- og romsletting fjerner radene (lenker via personens minner, relasjoner via personens kilder). «Glem» (ugyldiggjøring) lar lenkene stå, akkurat som entitetskoblingene; søket viser likevel kun aktive minner.
+**Sletting:** person- og romsletting fjerner radene (lenker via personens minner, relasjoner via personens kilder). «Glem» (ugyldiggjøring) lar lenkene stå, akkurat som entitetskoblingene; søket viser likevel kun aktive minner. En `co_mentioned`-relasjon fra et glemt minne kan fortsatt knytte de to entitetene sammen (andre aktive minner om dem kan hentes med), til person- eller romsletting. Beskyttede minner hentes heller ikke via en lenke på kanaler uten step-up (samme filter som for direkte treff).
 
 **Ikke laget (`DEFERRED`):** `similar` (krever en ekte embedding-modell og en spørring som returnerer id-er), lenker ved godkjenning av et karantenert forslag, etterfylling av eksisterende minner, modellutledede relasjoner.
 
@@ -59,7 +59,7 @@ Kun med `JARVIS_SITUATION_ANOMALY=on`, i den samme daglige jobben, kun for eiere
 
 To regler i tillegg til detektorenes:
 
-- en jobb regnes kun som stilnet når en annen registrert jobb har fullført en hel dag etter jobbens siste kjøring. Var prosessen nede, reises ingen alarm;
+- en jobb regnes kun som stilnet når den selv ble forsøkt i går eller i forgårs uten å fullføre (en claim uten `completed_at`). Var prosessen nede, eller jobben slått av og nylig på igjen, finnes ingen slike forsøk, og ingen alarm reises;
 - en episode som er varslet eller løst av eieren mates aldri inn igjen (ellers ville sveipet åpnet og varslet den på nytt hver dag). En episode som stille timer holdt tilbake, mates inn på nytt.
 
 Avvik løses **aldri automatisk**; eieren lukker situasjonen. En jobb som aldri har fullført gir aldri varsel. Siste dags kostnad vurderes først dagen etter.

@@ -86,6 +86,9 @@ async function history(tenant: string, yesterday: number, from = 26, currency = 
 }
 const completed = (name: string, daysAgo: number) =>
   admin.query("INSERT INTO scheduler_state (job_name, run_date, claimed_by, completed_at) VALUES ($1, $2, 'seed', $3)", [name, osloDay(daysAgo), new Date(NOW - daysAgo * DAY_MS).toISOString()]);
+/** En dag der jobben ble tatt (claim) uten å fullføre. */
+const failed = (name: string, daysAgo: number) =>
+  admin.query("INSERT INTO scheduler_state (job_name, run_date, claimed_by, attempts) VALUES ($1, $2, 'seed', 4)", [name, osloDay(daysAgo)]);
 const source = (names: readonly string[] = JOBS, tenantId = OWN) => createAnomalySource({ pool: app, tenantId, jobNames: () => names });
 const keys = async (names?: readonly string[], tenantId?: string): Promise<string[]> => (await source(names, tenantId).candidates("business", NOW)).map((c) => c.detection_key);
 
@@ -122,9 +125,10 @@ describe("kostnadshopp fra cost_events", () => {
 });
 
 describe("stilnede jobber fra scheduler_state", () => {
-  it("en registrert jobb uten fullføring på over to døgn, mens andre har kjørt, gir én operations-kandidat", async () => {
+  it("en registrert jobb uten fullføring på over to døgn, som er forsøkt uten å fullføre, gir én operations-kandidat", async () => {
     await completed("jobb-a", 3);
-    await completed("jobb-b", 2);
+    await failed("jobb-a", 2);
+    await failed("jobb-a", 1);
     await completed("jobb-b", 1);
     const candidates = await source().candidates("business", NOW);
     expect(candidates).toHaveLength(1);
@@ -133,27 +137,34 @@ describe("stilnede jobber fra scheduler_state", () => {
     expect(candidates[0]?.reason).toContain("72 timer");
   });
 
-  it("aldri fullført, ikke registrert, nylig fullført eller prosessen nede (ingen andre fullføringer etter) gir ingenting", async () => {
-    // Aldri fullført: en claim uten completed_at.
-    await admin.query("INSERT INTO scheduler_state (job_name, run_date, claimed_by, attempts) VALUES ('jobb-a', $1, 'seed', 4)", [osloDay(5)]);
-    await completed("jobb-b", 1);
+  it("aldri fullført, ikke registrert, nylig fullført, prosessen nede eller jobben av og nylig på igjen gir ingenting", async () => {
+    // Aldri fullført: kun claims uten completed_at.
+    await failed("jobb-a", 5);
+    await failed("jobb-a", 1);
     expect(await keys()).toEqual([]);
     await admin.query("DELETE FROM scheduler_state");
     // Ikke registrert av prosessen.
     await completed("annen-jobb", 5);
-    await completed("jobb-b", 1);
+    await failed("annen-jobb", 1);
     expect(await keys(["jobb-b"])).toEqual([]);
     await admin.query("DELETE FROM scheduler_state");
-    // Nedetid: alt stanset for fem døgn siden, ingen jobb har kjørt etterpå.
+    // Nedetid, eller jobben slått av: ingen forsøk etter siste fullføring, selv om andre jobber har kjørt hver dag siden.
     await completed("jobb-a", 5);
-    await completed("jobb-b", 5);
+    for (const day of [4, 3, 2, 1]) await completed("jobb-b", day);
     expect(await keys()).toEqual([]);
-    // En fullføring fra en annen registrert jobb I DAG er ikke nok (dagen kan nettopp ha begynt) ...
-    await completed("jobb-c", 0);
+    // Et gammelt mislykket forsøk (før den ble slått av) teller heller ikke ...
+    await failed("jobb-a", 4);
     expect(await keys()).toEqual([]);
-    // ... men en hel dag etterpå er det.
-    await completed("jobb-b", 2);
+    // ... og dagens forsøk alene er ikke nok (dagen kan nettopp ha begynt) ...
+    await failed("jobb-a", 0);
+    expect(await keys()).toEqual([]);
+    // ... men et forsøk i forgårs er det.
+    await failed("jobb-a", 2);
     expect((await keys()).map((k) => k.split("@")[0])).toEqual(["job_stale:jobb-a"]);
+    // Siste fullføring i forgårs, over 48 timer siden, og ingen forsøk etter: den fullførte dagen regnes ikke som et forsøk.
+    await admin.query("DELETE FROM scheduler_state");
+    await admin.query("INSERT INTO scheduler_state (job_name, run_date, claimed_by, completed_at) VALUES ('jobb-a', $1, 'seed', $2)", [osloDay(2), new Date(NOW - 49 * 3_600_000).toISOString()]);
+    expect(await keys()).toEqual([]);
     // Nylig fullført er ikke stilnet.
     await admin.query("DELETE FROM scheduler_state");
     await completed("jobb-a", 1);
@@ -166,7 +177,7 @@ describe("stilnede jobber fra scheduler_state", () => {
 describe("en episode mates inn én gang", () => {
   it("varslet eller løst mates aldri inn igjen; holdt tilbake av stille timer mates inn på nytt", async () => {
     await completed("jobb-a", 3);
-    await completed("jobb-b", 2);
+    await failed("jobb-a", 1);
     const src = source();
     const first = await src.candidates("business", NOW);
     expect(first).toHaveLength(1);
