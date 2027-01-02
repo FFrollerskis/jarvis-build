@@ -116,6 +116,12 @@ describe("R8b server.ts: påstanden har dekning i rute-blokken", () => {
     expect([...new Set(forms("stepUp"))]).toEqual(["(identity, action) => stepUpDenial(identity, action),"]);
     expect(forms("requireOwner")).toHaveLength(12);
     expect(forms("stepUp")).toHaveLength(6);
+    // `/personal/`-ruten får step-up-porten som kortform; den skal aldri overstyres med en egen funksjon.
+    expect(server).not.toMatch(/\bstepUpDenial\s*:/);
+    // Eierporten til kontrollsentrene, ledger-, meldings- og telefonirutene er alltid den ekte `deps.ownerGate`.
+    const ownerGates = [...server.matchAll(/\bownerGate\s*:\s*([^,\n}]*)/g)].map((match) => (match[1] ?? "").trim());
+    expect([...new Set(ownerGates)]).toEqual(["deps.ownerGate"]);
+    expect(ownerGates).toHaveLength(4);
   });
 });
 

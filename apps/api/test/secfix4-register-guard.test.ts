@@ -444,6 +444,7 @@ describe("SECFIX4 kobling (RØD mot koden før fiksen): bremsen er faktisk koble
     // makeRequestIdentity er importen fra den beskyttede filen, og ingen annen binding i server.ts kan skygge for den eller for det den gir
     expect(bindingsOf("apps/api/src/server.ts", "makeRequestIdentity"), "server.ts: makeRequestIdentity importeres fra security-request-identity.ts").toEqual(["import:./security-request-identity.ts"]);
     for (const name of ["resolveFromGrant", "requireOwner"]) expect(bindingsOf("apps/api/src/server.ts", name), `server.ts: ${name} bindes kun av destruktureringen`).toEqual(["BindingElement:makeRequestIdentity"]);
+    expect(bindingsOf("apps/api/src/server.ts", "stepUpDenial"), "server.ts: stepUpDenial er importen fra step-up.ts og skygges aldri").toEqual(["import:./step-up.ts"]);
     const identity = code("apps/api/src/security-request-identity.ts");
     const start = identity.indexOf("async function resolveFromGrant(");
     const body = identity.slice(start, identity.indexOf("async function requireOwner(", start));
