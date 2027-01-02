@@ -8,7 +8,7 @@ HF6 §24.2 krever at to regler fra ulike planer som fortsatt kolliderer, føres 
 
 **Hva en rad er:** en motstrid mellom (a) to av de seks planene, (b) en plan og en D-beslutning, en av «Ufravikelige regler» 1-12 eller ADR-001 §2.3, eller (c) en plan og repoets faktiske tilstand der valget har sikkerhets-, eier- eller datagrensekonsekvens. **Hva som ikke er en rad:** rene byggehull i en plan, leverandørvalg (regel 12 og D-64-porten) og vanlig byggerekkefølge; de hører hjemme i pakkenes egne rapporter og i `PROJECT_STATUS.md`.
 
-**Rad-id:** `PCF-<plan>-<nn>`, der `<plan>` er 1-6 (HF1-HF6) og `<nn>` har to sifre. Nummeret følger planens egen konfliktnummerering i analysen av planen: HF2 PC1 er `PCF-2-01`, HF3 PC-1 er `PCF-3-01`, HF6 punkt 12 er `PCF-6-12`, og HF4-notatet om registerdisiplin er `PCF-4-08`. HF1 har bare motstriden som ADR-001 §4 (X-01 og X-02) allerede fører: `PCF-1-01`. Id-en trengs fordi «PC-n» alene er tvetydig i repoet: HF3 og HF5 bruker begge PC-2, PC-3 og PC-5 om ulike saker (D-512 punkt 7, Q-107). En `PCF`-id er en radnøkkel her, ikke en styringsid: repoets `D-nnn` er den eneste (D-523 punkt d).
+**Rad-id:** `PCF-<plan>-<nn>`, der `<plan>` er 1-6 (HF1-HF6) og `<nn>` har to sifre. Nummeret følger planens egen konfliktnummerering i analysen av planen: HF2 PC1 er `PCF-2-01`, HF3 PC-1 er `PCF-3-01`, HF6 punkt 12 er `PCF-6-12`, og HF4-notatet om registerdisiplin er `PCF-4-08`. HF1 har ingen egen konfliktnummerering utover motstriden som ADR-001 §4 (X-01 og X-02) allerede fører (`PCF-1-01`); senere funn får neste ledige nummer (`PCF-1-02`). Id-en trengs fordi «PC-n» alene er tvetydig i repoet: HF3 og HF5 bruker begge PC-2, PC-3 og PC-5 om ulike saker (D-512 punkt 7, Q-107). En `PCF`-id er en radnøkkel her, ikke en styringsid: repoets `D-nnn` er den eneste (D-523 punkt d).
 
 **Kilder:** analysene av hver plan (utenfor repoet, fordi planteksten er privat, Q-97) og repoets egne D-rader, Q-rader og kode. Radene er skrevet i egne ord uten sitater; plan-interne id-er (`D-MC-07`, `D-PROG-05`, `EV-9`) står som referanser til planen, aldri som repoets D-numre.
 
@@ -50,7 +50,7 @@ awk '/^#### PCF-/{p=substr($2,5,1)} /^- \*\*Status:\*\* /{match($0,/`[A-Z_]+`/);
 
 Hver rad har de samme åtte feltene. «Midlertidig oppførsel» er den trygge standarden som gjelder til raden lukkes. Komponent-id-ene er fra `config/program/components/`; «ingen komponent» betyr at indeksen ikke har en eier for saken ennå.
 
-### 5.1 HF1 (1 rad)
+### 5.1 HF1 (2 rader)
 
 HF1 er kilden til eierens autonomi. De øvrige radene i ADR-001 §4 har en interimsløsning der (X-03, X-04, X-05) eller er dekket under (X-21 av `PCF-6-12`; X-09 følger regel 12) og føres ikke dobbelt.
 
@@ -64,6 +64,17 @@ HF1 er kilden til eierens autonomi. De øvrige radene i ADR-001 §4 har en inter
 - **Status:** `OPEN_OWNER`
 - **Referanse:** Q-86 pkt 2, Q-114 pkt 1; ADR-001 §2.1 og §2.3; D-41, D-496.
 - **Hvem avgjør:** eieren, med en navngitt D-beslutning om hvilken regel som viker; uten den er det ingen endring.
+
+#### PCF-1-02 · Innsamling av personlig kontekst mot personvernkravet
+
+- **Konflikt:** HF1 (UA-8) legger opp til en kontekstmotor som samler personlig kontekst (sted, enhet, møte og aktivitet). Innsamlingen er en ny behandling av personopplysninger, og kravet om vurdering av personvernkonsekvenser og eierens beslutning før den kobles inn (D-635) står mot å slå den på.
+- **Planer og §:** HF1 UA-8; `docs/UA8_PERSONAL_TWIN_DPIA.md`; ADR-001 §2.1.
+- **Kanonisk eier (§24.1):** HF1 for funksjonen; planen gir ikke rett til å behandle nye personopplysninger før vurderingen og beslutningen foreligger.
+- **Komponenter og kontrakter:** `ua.context` (dormant); `modules/context`, tabellen `context_observations`; pakken `WP-CTX1`.
+- **Midlertidig oppførsel:** innkoblingen er frosset (`WP-CTX1`): ingen produksjonskode skriver observasjoner, `JARVIS_PERSONAL_CONTEXT` har ingen effekt, og sted, møte og aktivitet står som «ukjent» i tilstedeværelsen (D-634).
+- **Status:** `OPEN_OWNER`
+- **Referanse:** D-464, D-634, D-635, Q-114 pkt 6; `config/program/components/ua.context.json`, `docs/runbooks/WPWIRE1A_DEAD_ENDS.md`.
+- **Hvem avgjør:** eieren, med en vurdering av personvernkonsekvenser (DPIA) og en navngitt beslutning; uten den er det ingen endring.
 
 ### 5.2 HF2 (12 rader)
 
@@ -629,35 +640,35 @@ HF6 er konfliktreglene (§24) og læringslaget (CI-0 til CI-11) i ett. Radnumren
 
 ## 6. Oppsummering (talt maskinelt)
 
-Tallene er talt av et skript over radene i §5 (kommandoene i §4 gir de samme tallene per status og per plan), ikke skrevet for hånd. Status per 2027-01-01.
+Tallene er talt av et skript over radene i §5 (kommandoene i §4 gir de samme tallene per status og per plan), ikke skrevet for hånd. Status per 2027-01-02.
 
 | Status | Antall |
 |---|---|
 | `RESOLVED_BY_ADOPTION` | 5 |
 | `IMPLEMENTED_SAFE_DEFAULT` | 14 |
-| `OPEN_OWNER` | 13 |
+| `OPEN_OWNER` | 14 |
 | `OPEN_LEAD` | 9 |
 | `DEFERRED` | 9 |
-| **Sum** | **50** |
+| **Sum** | **51** |
 
 | Plan | `RESOLVED_BY_ADOPTION` | `IMPLEMENTED_SAFE_DEFAULT` | `OPEN_OWNER` | `OPEN_LEAD` | `DEFERRED` | Sum |
 |---|---|---|---|---|---|---|
-| HF1 | 0 | 0 | 1 | 0 | 0 | 1 |
+| HF1 | 0 | 0 | 2 | 0 | 0 | 2 |
 | HF2 | 0 | 2 | 3 | 4 | 3 | 12 |
 | HF3 | 1 | 2 | 2 | 0 | 1 | 6 |
 | HF4 | 1 | 1 | 1 | 0 | 5 | 8 |
 | HF5 | 1 | 6 | 1 | 2 | 0 | 10 |
 | HF6 | 2 | 3 | 5 | 3 | 0 | 13 |
-| **Sum** | **5** | **14** | **13** | **9** | **9** | **50** |
+| **Sum** | **5** | **14** | **14** | **9** | **9** | **51** |
 
-**`OPEN_OWNER` (13 rader), gruppert som i Q-114.** Ingen av dem er avgjort; hver har en trygg standard som gjelder til eieren handler.
+**`OPEN_OWNER` (14 rader), gruppert som i Q-114.** Ingen av dem er avgjort; hver har en trygg standard som gjelder til eieren handler.
 
 - Pkt 1, autonomi og modell-initiert autoritet (Q-86 pkt 2): `PCF-1-01` (eierens standardautonomi mot regel 2 og 8), `PCF-6-01` (§24.2 trinn 5 mot ADR-001 §2.1), `PCF-2-07` (EV-9 H1/H2 og en mulig ny handlingsklasse).
 - Pkt 2, kryss-juridisk godkjenning mot regel 11 og D-41 (hjem: Q-112 pkt 1): `PCF-3-01`.
 - Pkt 3, selvendring og autonom læring mot ADR-001 §2.3 punkt 2 og D-397: `PCF-2-01` (EV-6, EV-8, EV-9, EV-23; signering N22), `PCF-4-05` (publisering av ekspertversjoner; Q-100 pkt 1), `PCF-6-09` (live læring CI-7; Q-109 pkt 6).
 - Pkt 4, faseporten (regel 10) og «Bygges IKKE»-listene mot HF6: `PCF-6-12`.
 - Pkt 5, Domain Mastery (trading, sikkerhetsarbeid): `PCF-6-08`.
-- Pkt 6, fysisk handling, NAS, betaling og personvern: `PCF-2-09` (separat vert), `PCF-3-05` (hva NAS-en er i miljøene; Q-103 pkt 1), `PCF-5-08` (RPO og RTO; Q-107 pkt 4, Q-62), `PCF-6-07` (retensjonsvinduer; Q-99 pkt 1, Q-109 pkt 4).
+- Pkt 6, fysisk handling, NAS, betaling og personvern: `PCF-2-09` (separat vert), `PCF-3-05` (hva NAS-en er i miljøene; Q-103 pkt 1), `PCF-5-08` (RPO og RTO; Q-107 pkt 4, Q-62), `PCF-6-07` (retensjonsvinduer; Q-99 pkt 1, Q-109 pkt 4), `PCF-1-02` (personlig kontekst: DPIA og beslutning; D-635).
 
 **`OPEN_LEAD` (9 rader).** Lead avgjør under D-497; eieren kan nedlegge veto: `PCF-2-04` (eierskap til EV-11-utfallslageret føres i indeksen), `PCF-2-08` (stagingstrategi), `PCF-2-10` (`JARVIS_EV_VERIFIED_GATES` mot evidensreferanser), `PCF-2-12` (etiketter for EV-22 og EV-23), `PCF-5-07` (flaggnavn før JX1b), `PCF-5-10` (telefoniflaggene før JX5c), `PCF-6-02` (erklæring av programindeksen; følger Q-115), `PCF-6-10` (holdout-utvidelse av EV-4 før CI-5), `PCF-6-13` (autoritetsmodulen i fasetabellen for CI-1).
 
@@ -667,6 +678,7 @@ Eierspørsmålene er samlet i Q-114; `guard.mode=enforce` og planenes tekst i re
 
 ## 7. Forbehold
 
-- Radene er avledet fra analysene av planene (utenfor repoet) og kontrollert mot `main` per 2026-12-16 ved filsøk og lesing av D-rader og Q-rader (PCF-5-03 og PCF-5-09 på nytt per 2026-12-27). Ingenting er kjørt mot NAS eller live, og `IMPLEMENTED_SAFE_DEFAULT` er ikke `VERIFIED` (ADR-001 §2.4).
+- Radene er avledet fra analysene av planene (utenfor repoet) og kontrollert mot `main` per 2026-12-16 ved filsøk og lesing av D-rader og Q-rader (PCF-5-03 og PCF-5-09 på nytt per 2026-12-27; PCF-1-02 ført 2027-01-02). Ingenting er kjørt mot NAS eller live, og `IMPLEMENTED_SAFE_DEFAULT` er ikke `VERIFIED` (ADR-001 §2.4).
+- Kandidat fra WP-WIRE1a som ikke er en rad: periodisk lesbar fileksport (`docs/MEMORY_ARCHITECTURE.md` §8) mot den step-up-vernede eksporten. Ingen av de seks planene er part (§1); trygg standard er kun step-up-ruten, og periodisk fileksport er `DEFERRED` (D-635).
 - Planteksten ligger utenfor det offentlige repoet; en kontroll av en rad mot planens ordlyd krever tilgang til tekstene (JARVIS-173, Q-115).
 - Registeret erstatter ingen regel og ingen D-beslutning (ADR-001 addendum 1 §7.6). En rad som blir lukket av en senere pakke oppdateres i samme PR som endringen.
