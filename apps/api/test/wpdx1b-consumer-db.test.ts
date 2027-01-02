@@ -13,8 +13,8 @@ import { runExperienceProjection } from "@jarvis/learning";
 import { PgTaskQueue } from "@jarvis/tasks";
 import { MemoryAlertSink, Watchdog } from "@jarvis/watchdog";
 import { createTaskEventHooks, EXPERIENCE_CONSUMER_ID } from "../src/event-backbone.ts";
-import { EVENT_CONSUMER_MAX_LAG_MS, eventConsumerHealthCheck } from "../src/event-consumer-health.ts";
-import { createEventConsumers, EVENT_CONSUMER_RETRY_BASE_MS, retryDelayMs, retryDue, type EventConsumers } from "../src/event-consumers.ts";
+import { eventConsumerHealthCheck } from "../src/event-consumer-health.ts";
+import { createEventConsumers, EVENT_CONSUMER_INTERVAL_MS, EVENT_CONSUMER_RETRY_BASE_MS, retryDelayMs, retryDue, type EventConsumers } from "../src/event-consumers.ts";
 import { runEventConsumersCli } from "../src/event-consumers-cli.ts";
 import { createExperienceLedger, createExperiencePorts, experienceRetentionWindows, type ExperienceLedger } from "../src/experience-ledger-wiring.ts";
 
@@ -257,7 +257,8 @@ describe("levering og vekking", () => {
 });
 
 describe("blokkering, nye forsøk og vakthunden", () => {
-  it("retryDelayMs: 15 s, så dobbelt, med tak på en time pr steg; retryDue venter til forfall (uleselig tidspunkt gir forsøk)", () => {
+  it("retryDelayMs: 15 s, så dobbelt, med tak på en time pr steg; retryDue venter til forfall (uleselig tidspunkt gir forsøk); runden går hvert 15. sekund", () => {
+    expect(EVENT_CONSUMER_INTERVAL_MS).toBe(15_000);
     expect([0, 1, 2, 3].map(retryDelayMs)).toEqual([0, 15_000, 45_000, 105_000]);
     expect(retryDelayMs(12) - retryDelayMs(11)).toBe(3_600_000);
     expect(retryDelayMs(13) - retryDelayMs(12)).toBe(3_600_000);
@@ -317,7 +318,8 @@ describe("blokkering, nye forsøk og vakthunden", () => {
     expect(sink.alerts[0]!.message).toContain(bad);
 
     // Etterslep: en ny tenant med markør og en gammel, ikke-levert hendelse (hendelser kan ikke endres, så alderen settes ved innsettingen).
-    for (const [age, ok] of [[EVENT_CONSUMER_MAX_LAG_MS + 60_000, false], [EVENT_CONSUMER_MAX_LAG_MS - 60_000, true]] as const) {
+    // Grensen er 60 minutter (ordren): tallene skrives ut, så en endret konstant feller testen.
+    for (const [age, ok] of [[61 * 60_000, false], [59 * 60_000, true]] as const) {
       const tenant = freshTenant();
       await consumeEvents(app, tenant, EXPERIENCE_CONSUMER_ID, async () => undefined);
       await oldEvent(tenant, age);
