@@ -13,7 +13,7 @@ Hver virksomhet (tenant med organisasjonsprofil) får ett lagret sikkerhetsnivå
 - senkes aldri automatisk: faller gulvet, blir nivået stående til eieren selv senker det;
 - endres av eieren (opp eller ned) KUN som klasse D med signert godkjenning.
 
-Nivået **håndhever ingenting ennå** utover seg selv: ingen rute leser det for å nekte noe. Det er et register og grunnlaget for EmpireGrant (del b, §9, ikke koblet). `organizations.security_tier` (Company Lock; kolonnen fra migrasjon 160, det lukkede vokabularet fra 168) er en annen, uavhengig kolonne og røres ikke.
+Nivået **håndhever ingenting ennå** utover seg selv: ingen rute leser det for å nekte noe. Det er et register og grunnlaget for EmpireGrant (del b, §9, ikke koblet). `organizations.security_tier` (Company Lock; kolonnen fra migrasjon 160, det lukkede vokabularet fra 168) er en annen, uavhengig kolonne: nivåregisteret rører den ikke (del b teller endringene i den, se §9.3).
 
 ## 2. Koblet / ikke koblet
 
@@ -153,14 +153,15 @@ Alle krever i tillegg: kallerens sesjon i **hjemtenanten**, eksisterende, ikke t
 
 ### 9.2 Regler for sammensetning og utstedelse
 
-- Kun virksomheter med brukbart medlemskap (status og gyldighetsvindu), organisasjonsprofil, `ownership_relation = owner_controlled` og livssyklus `active` kan inngå; høyst 64. `JARVIS_OWNER_EXTRA_TENANTS` er aldri en kilde til medlemskap.
+- Kun virksomheter med brukbart medlemskap (status og gyldighetsvindu), organisasjonsprofil på en virksomhetstenant (`tenants.kind = 'business'`), `ownership_relation = owner_controlled` og livssyklus `active` kan inngå; høyst 64. `JARVIS_OWNER_EXTRA_TENANTS` er aldri en kilde til medlemskap.
 - Uten brukbart medlemskap leses **ingenting annet** fra virksomheten; uten profil/eierskap leses verken nivå eller inventar.
 - Utstedelse: alle oppgitte virksomheter må være med i empiren; ingen stille filtrering (ett avslag gir ingen grant); nivået avstemmes; **T4 aldri**, ulike nivåer aldri.
 - Epokene leses **før** virksomhetene vurderes: alt som endres etterpå gjør grantet foreldet ved neste verifikasjon. Sammensetningen leses derfor på nytt etter øyeblikksbildet, så en samtidig fjerning gir avslag ved utstedelsen.
 - Grantet bindes til sesjonsgrantets `grant_id` (ikke samtalesesjonen) og enhetsnøkkelens avtrykk, og lever aldri lenger enn sesjonsgrantet.
-- `navigate`: verifisering (signatur, besittelsesbevis, epoker, tilstand, engangsforbruk) og deretter en **ny full kontroll** før oversikt og et rotert grant gis. Feiler den, gis ingen av delene; det brukte grantet forblir brukt.
+- `navigate`: verifisering (signatur, besittelsesbevis med enhetens Ed25519-nøkkel, epoker, tilstand, engangsforbruk) og deretter en **ny full kontroll** før oversikt og et rotert grant gis. Feiler den, gis ingen av delene; det brukte grantet forblir brukt.
+- `revokeGrants` uten `jti` tilbakekaller alle eierens ubrukte grants og øker empire-epoken i SAMME transaksjon, så et grant som utstedes eller roteres samtidig blir foreldet (`stale_empire_epoch`). Med `jti` tilbakekalles bare det ene, uten å øke epoken: er det alt forbrukt (en rotasjon pågår), stopper det ikke rotasjonen, og kvitteringen sier 0. Bruk «alle» når rotasjonen skal stoppes.
 - Utstedernøkkelen er en prosessflyktig Ed25519-nøkkel (aldri lagret, logget, eksportert eller i miljøet). Omstart ugyldiggjør alle grants (de lever høyst 5 minutter); et ekte grant fra før en omstart meldes da som ugyldig signatur (kjent grense). **Del c må konstruere tjenesten én gang per prosess** (en instans per forespørsel ville avvise alle grants); med flere api-prosesser gjelder et grant bare i prosessen som utstedte det.
-- Avslag gis med en intern årsakskode og revideres i hjemtenanten (`empire.*`); mistenkt forfalskning, tyveri og gjenbruk gir i tillegg en `security_event`. **Årsaken og hendelsen skal aldri til klienten** (del c) og varsling må kobles der. Ratebegrensning mangler (del c).
+- Avslag gis med en intern årsakskode og revideres i hjemtenanten (`empire.*`), også for kallere som ikke er eieren. Mistenkt forfalskning, tyveri og gjenbruk, og et tilbakekalt sesjonsgrant eller en tilbakekalt enhet som viser et grant, gir i tillegg en `security_event` (grantets påstander tilskrives bare når utstedersignaturen stemmer). **Årsaken og hendelsen skal aldri til klienten** (del c), og varsling må kobles der. Ratebegrensning mangler (se §9.5).
 
 ### 9.3 Kilde -> signal (det som gjør et utstedt grant ugyldig med en gang)
 
@@ -168,8 +169,8 @@ Alle krever i tillegg: kallerens sesjon i **hjemtenanten**, eksisterende, ikke t
 |---|---|---|
 | `person_tenants.membership_epoch` og medlemsstatus/vindu | medlemskapsepoke + medlemskapssjekk | rolle, grenser, suspensjon, tilbakekall, utløp |
 | `entity_security_tiers.tier_epoch` (etter avstemming) | tierepoke | eierens endring og tvungen heving (ny kapabilitet) |
-| nyeste `authority_policies.version` + nyeste `org_lock_policies.version` | policyepoke | ny authority- eller låsepolicy |
-| `empires.composition_epoch` + antall `org_lifecycle_events` | empireepoke | virksomhet lagt til eller fjernet, suspensjon og gjenåpning |
+| nyeste `authority_policies.version` + nyeste `org_lock_policies.version` + `organizations.security_tier_revision` (monoton teller for Company Lock-nivået) | policyepoke | ny authority- eller låsepolicy; endret Company Lock-nivå, også når det settes tilbake igjen |
+| `empires.composition_epoch` + antall `org_lifecycle_events` | empireepoke | virksomhet lagt til eller fjernet, «tilbakekall alle», suspensjon og gjenåpning |
 | `organizations.ownership_relation` / `lifecycle_state` | entitetstilstand | ekstern eller ikke aktiv virksomhet |
 | `devices` og `session_grants` (hjemtenanten) | tilbakekallsflagg og presentatør | enhet tilbakekalt/nedgradert/rotert, sesjon tilbakekalt/utløpt |
 | nødbremsen | presentatør | aktiv brems nekter alt unntatt `list` og `revokeGrants` |
@@ -178,7 +179,8 @@ Det finnes ingen autoritativ risikoeskaleringskilde ennå; verifikatorens `risk_
 
 ### 9.4 Lagring, flagg, aktivering og rollback
 
-- Migrasjon 192: `empires`, `empire_entities`, `empire_grants` (ORG_OWNED, RLS FORCE) og `UNIQUE (tenant_id, grant_id)` på `session_grants`. Sammensetningen slettes aldri (historikk), `composition_epoch` økes av en trigger i samme transaksjon; `empire_grants` følger sesjonsgrantet og enheten ved opprydding.
+- Migrasjon 192: `empires`, `empire_entities`, `empire_grants` (ORG_OWNED, RLS FORCE), `UNIQUE (tenant_id, grant_id)` på `session_grants` og kolonnen `organizations.security_tier_revision` med en trigger (bare databasen øker den; en direkte skriving avvises). Sammensetningen slettes aldri (historikk), `composition_epoch` økes av en trigger i samme transaksjon; `empire_grants` følger sesjonsgrantet og enheten ved opprydding.
+- `empire_entities.entity_tenant_id` har bevisst INGEN fremmednøkkel til `tenants` (avvik fra byggeordren): scope-FK-vakten krever `tenant_id` i alle nøkler mot en tabell med `tenant_id`-kolonne. Eksistens, virksomhetstype, medlemskap og eierforhold kontrolleres derfor av tjenesten ved hver innmelding, listing, utstedelse og verifisering.
 - Flagg: ingen endring i del b. Tjenesten konstrueres ikke av noen, så flagg av og på gir samme atferd; kun skjema, sikkerhetskopiens tabelliste (`empires`, `empire_entities`) og slettingsplanen har de nye, tomme tabellene.
 - Aktivering er ikke mulig i del b. Den hører til del c og er eierens beslutning (klasse D, forutsetningen i §6 gjelder fortsatt).
 - Rollback: flagg av (ingenting å rulle tilbake i atferd); skjemaet er forover-only og kan stå.
@@ -187,7 +189,9 @@ Det finnes ingen autoritativ risikoeskaleringskilde ennå; verifikatorens `risk_
 
 Kjente grenser:
 - Databasevaktene på `empire_grants` er konsistenssperrer, ikke signaturverifisering: en kompromittert runtime med fri SQL kan skrive egne rader, men ikke lage en gyldig signatur.
-- Tjenesten har ingen ratebegrensning og sender ingen varsler selv (del c).
+- Tjenesten har ingen ratebegrensning og sender ingen varsler selv (del c): hvert avslått kall skriver 1-2 rader i hjemtenantens revisjonslogg, også fra kallere som ikke er eieren.
+- Nødbremsen, nedgradert enhetstillit og suspendert hjemmedlemskap har ingen epoke: de stopper bare så lenge de varer. Oppheves de før grantet utløper, virker det igjen (høyst 5 minutter). Skal grantene dø, kall `revokeGrants` (virker også under nødbremsen).
+- `list` krever verken step-up eller en bestemt autentiseringsstyrke utover det eierporten (`isOwner`) selv godtar (men betrodd enhet): den viser egne virksomheter med egnethet, nivå og restricted-finans-merke. Eksponeringen av den må vurderes i del c.
 
 NOT VERIFIED:
 - Ingen flyt gjennom `main.ts` (ingen ruter i del b): alt er testet mot ekte Postgres direkte mot tjenesten og portene.
@@ -197,3 +201,10 @@ NOT VERIFIED:
 ### 9.6 Tester (del b)
 
 `pnpm exec vitest run --maxWorkers=2 modules/empire-runtime/test modules/empire/test` (`wpmce2-schema-db`, `wpmce2-backup-restore`, `wpmce2-grant-db`, `wpmce2-ports-db`, `wpmce2-unit`).
+
+### 9.7 Krav til del c (før den kan merges)
+
+1. Autentiser med `SessionGrantService.verify` FØR tjenesten kalles: tjenestens presentatørkontroll er smalere (ingen kanal- og enhetstypebinding, org-binding eller Company Lock).
+2. En flyttest gjennom `main.ts` med flagget PÅ, som feiler når koblingslinjen fjernes.
+3. Én tjenesteinstans per prosess; `reason` og `security_event` aldri til klienten; varsling koblet.
+4. Ratebegrensning (avslag og utstedelse), og helst avvisning av ikke-eiere før tjenesten.
