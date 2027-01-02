@@ -5,7 +5,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { TENANT, composeDoc, createWorld } from "./fixtures/test-repo.mjs";
+import { MIGRATIONS, TENANT, composeDoc, createWorld } from "./fixtures/test-repo.mjs";
 
 const worlds = [];
 afterEach(() => {
@@ -40,6 +40,33 @@ async function shipped(world, stage) {
   expect(result.code, result.all).toBe(0);
   return { ...release, images: world.running() };
 }
+
+describe.skipIf(process.platform === "win32")("release-exec: skjema og lokal kopi", () => {
+  it("uleselig migrasjonsplan: rollback antar at alle nyere migrasjoner er anvendt og nekter ved en brytende", async () => {
+    const { world } = await host();
+    const b = await shipped(world, "canary");
+    world.commit({ [`${MIGRATIONS}/002_drop.sql`]: "DROP TABLE things;\n" }, "brytende, ikke rullet ut");
+    world.inject({ plan_unavailable: true });
+    const blocked = await world.run(["rollback", ...APPLY]);
+    expect(blocked.code, blocked.all).toBe(3);
+    expect(blocked.stderr).toContain("migrasjonsplanen kan ikke leses");
+    expect(blocked.stderr).toContain("rollback_blocked_breaking_migration");
+    expect(world.running()).toEqual(b.images);
+    expect(rollbacks(world)).toEqual([]);
+  });
+
+  it("den lokale LKG-kopien oppdateres fra registeret før noe bygges, også når utrullingen feiler", async () => {
+    const { world } = await host();
+    const stale = readFileSync(join(world.stateDir, "lkg.json"), "utf8");
+    const b = await shipped(world, "full");
+    writeFileSync(join(world.stateDir, "lkg.json"), stale);
+    const c = next(world);
+    world.inject({ build_fails: "api" });
+    const result = await deploy(world, c.release, "canary", APPLY);
+    expect(result.code, result.all).not.toBe(0);
+    expect(readState(world, "lkg.json").current.git_sha).toBe(b.sha);
+  });
+});
 
 describe.skipIf(process.platform === "win32")("release-exec: hva rollback angrer", () => {
   it("running-tilstanden skrives kun etter et vellykket bytte, aldri av mislykkede forsøk", async () => {

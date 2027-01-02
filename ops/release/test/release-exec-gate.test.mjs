@@ -48,6 +48,32 @@ describe.skipIf(process.platform === "win32")("release-exec: porten får innhold
     const log = commands(world);
     const checks = log.flatMap((line, index) => (line.includes("release-main.ts preflight") ? [index] : []));
     expect(checks[1]).toBeLessThan(log.findIndex((line) => line.includes("override-candidate.json") && line.includes("migrate-main.ts")));
+    // Forhåndssjekkene bekreftes med samme tenant som porten (feil tenant nektes før noe skjer).
+    const preflights = world.docker().registerCalls.filter((c) => c.args[0] === "preflight");
+    expect(preflights.map((c) => c.args[c.args.indexOf("--confirm") + 1])).toEqual([TENANT, TENANT]);
+  });
+
+  it("portsvar uten registrert autorisasjon (eller uten tillatelse) bytter ingenting", async () => {
+    for (const gate_override of [{ recorded: false }, { allowed: false }]) {
+      const { world, release, lkgImages } = await ready();
+      world.inject({ gate_override });
+      const result = await deploy(world, release);
+      expect(result.code, result.all).toBe(3);
+      expect(result.stderr).toContain("porten sa nei");
+      expect(world.running()).toEqual(lkgImages);
+      expect(world.journal().phase).toBe("failed_before_switch");
+    }
+  });
+
+  it("en ventende migrasjon i kandidat-imaget som ikke finnes i diffen stopper utrullingen før porten", async () => {
+    const { world, release, lkgImages } = await ready();
+    world.setDocker((state) => { state.plans = 0; state.inject.extra_pending_from = 2; });
+    const result = await deploy(world, release);
+    expect(result.code, result.all).toBe(3);
+    expect(result.stderr).toContain("unexpected_pending_migrations");
+    expect(result.stderr).toContain("099_hidden.sql");
+    expect(world.docker().register.events.filter((e) => e.type === "deploy")).toEqual([]);
+    expect(world.running()).toEqual(lkgImages);
   });
 
   it("frys som inntrer mens det bygges stopper utrullingen før kandidatkode kjører med nøklene", async () => {

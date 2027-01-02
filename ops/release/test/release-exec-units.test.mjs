@@ -1,12 +1,14 @@
 /**
  * WP-EV8 del b: de rene byggeklossene i utføreren (hash av oppsettet, argumenter, årsakskoder, off-site-status, tilstandsmappen). Selve flyten testes i `release-exec-flow.test.mjs`.
  */
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ROLLBACK_REASONS as REGISTER_REASONS } from "../../../modules/self-modification/src/evolution/release-register.ts";
 import { canonicalConfig, configHash, offsiteStatus, servicesOf } from "../lib/engine.mjs";
+import { createGit } from "../lib/git.mjs";
 import { jsonLine, refusalCodes } from "../lib/register.mjs";
 import { assertOutside, createState, UNFINISHED_PHASES } from "../lib/state.mjs";
 import { parseArgs, ROLLBACK_REASONS } from "../release-exec.mjs";
@@ -131,6 +133,17 @@ describe("tilstandsmappen", () => {
     expect(() => assertOutside(join(outside, "state"), repo)).not.toThrow();
   });
 
+  it.skipIf(process.platform === "win32")("mappen er privat (også en som fantes fra før), og salten kan bare leses av eieren", () => {
+    const dir = join(temp(), "state");
+    mkdirSync(dir, { mode: 0o755 });
+    chmodSync(dir, 0o755);
+    const state = createState({ dir });
+    state.ensure();
+    state.salt();
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    expect(statSync(join(dir, "salt")).mode & 0o777).toBe(0o600);
+  });
+
   it("lkg.json beholder tidligere LKG-er (nyeste først, uten duplikat) og en ødelagt fil gir tydelig feil", () => {
     const dir = temp();
     const state = createState({ dir });
@@ -152,5 +165,41 @@ describe("tilstandsmappen", () => {
 
   it("fasene der noe KAN være byttet, er nøyaktig disse", () => {
     expect(UNFINISHED_PHASES).toEqual(["migrating", "switching", "verifying", "recording", "rolling_back", "rollback_failed"]);
+  });
+});
+
+describe.skipIf(process.platform === "win32")("git-eksporten av en commit", () => {
+  function repository() {
+    const repo = temp();
+    const git = (args, input) => execFileSync("git", ["-C", repo, "-c", "user.name=ev8b-test", "-c", "user.email=ev8b@example.invalid", "-c", "commit.gpgsign=false", ...args], { input, encoding: "utf8" }).trim();
+    git(["init", "-q"]);
+    writeFileSync(join(repo, "a.txt"), "a\n");
+    git(["add", "a.txt"]);
+    git(["commit", "-q", "-m", "a"]);
+    return { repo, git };
+  }
+
+  it("nekter symlenker, submoduler og tre-oppføringer som peker ut av mappen, og skriver ingenting utenfor", async () => {
+    const { repo, git } = repository();
+    const clean = git(["rev-parse", "HEAD"]);
+    symlinkSync("a.txt", join(repo, "lenke"));
+    git(["add", "lenke"]);
+    git(["commit", "-q", "-m", "lenke"]);
+    const withLink = git(["rev-parse", "HEAD"]);
+    git(["rm", "-q", "lenke"]);
+    git(["update-index", "--add", "--cacheinfo", `160000,${clean},submodul`]);
+    git(["commit", "-q", "-m", "gitlink"]);
+    const withSubmodule = git(["rev-parse", "HEAD"]);
+    const blob = git(["hash-object", "-w", "--stdin"], "ut\n");
+    const inner = git(["mktree", "--missing"], `100644 blob ${blob}\tutenfor.txt\n`);
+    const escaping = git(["commit-tree", git(["mktree", "--missing"], `040000 tree ${inner}\t..\n`), "-m", "ut av mappen"]);
+
+    const base = temp();
+    for (const [label, sha] of [["symlenke", withLink], ["submodul", withSubmodule], ["ut-av-mappen", escaping]]) {
+      await expect(createGit({ repo }).exportTree(sha, join(base, label)), label).rejects.toMatchObject({ code: "tree_entry_unsupported" });
+    }
+    expect(existsSync(join(base, "utenfor.txt"))).toBe(false);
+    await createGit({ repo }).exportTree(clean, join(base, "ren"));
+    expect(readFileSync(join(base, "ren", "a.txt"), "utf8")).toBe("a\n");
   });
 });

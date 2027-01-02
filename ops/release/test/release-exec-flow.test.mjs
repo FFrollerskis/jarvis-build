@@ -630,14 +630,31 @@ describe.skipIf(process.platform === "win32")("release-exec: porter, hemmelighet
     expect(err.join()).toContain("running_in_container");
   });
 
-  it("en annen utførers lås gir executor_busy; en foreldet lås fra en død prosess tas over", async () => {
+  it("en annen utførers lås gir executor_busy uten å røre docker; en foreldet lås fra en død prosess tas over", async () => {
     const { world, release } = await ready();
     const lock = join(world.stateDir, "lock");
     const holder = (pid) => `${JSON.stringify({ token: "x", pid, host: hostname(), started_at: new Date().toISOString() })}\n`;
     writeFileSync(lock, holder(process.pid));
-    expect((await deploy(world, release, "canary", APPLY)).stderr).toContain("executor_busy");
+    const calls = world.docker().log.length;
+    const busy = await deploy(world, release, "canary", APPLY);
+    expect(busy.code, busy.all).toBe(3);
+    expect(busy.stderr).toContain("executor_busy");
+    expect(world.docker().log.length).toBe(calls);
     writeFileSync(lock, holder(999_999_999));
     expect((await deploy(world, release, "canary", APPLY)).code).toBe(0);
+  });
+
+  it("en compose-fil utenfor repoet er en bruksfeil, og docker røres ikke", async () => {
+    const { world, release } = await ready();
+    const outside = join(world.dir, "utenfor.yml");
+    writeFileSync(outside, "{}\n");
+    const calls = world.docker().log.length;
+    for (const path of [outside, "../utenfor.yml"]) {
+      const result = await deploy(world, release, "canary", ["--compose-file", path, ...APPLY]);
+      expect(result.code, result.all).toBe(2);
+      expect(result.stderr).toContain("må ligge i repoet");
+    }
+    expect(world.docker().log.length).toBe(calls);
   });
 
   it("hemmeligheten fra env-filen finnes aldri i utdata, tilstandsmappen eller registerkallene; et endret oppsett meldes som drift", async () => {

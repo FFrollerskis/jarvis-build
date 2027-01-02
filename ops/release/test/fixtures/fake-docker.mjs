@@ -220,7 +220,8 @@ function fakeRegister(state, args) {
       process.kill(process.ppid, "SIGINT");
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
     }
-    out({ msg: recording ? "release_deploy_gate" : "release_preflight", release_id: r.release_id, git_sha: r.git_sha, change_class: r.change_class, kind: "config", release_stage: r.stage, deploy_stage: stage, allowed, reasons, lkg: lkgFor(r.git_sha), budget: null, ...(recording ? { recorded: allowed } : {}) });
+    // `gate_override` tvinger frem et avvikende portsvar (f.eks. tillatt, men ikke registrert).
+    out({ msg: recording ? "release_deploy_gate" : "release_preflight", release_id: r.release_id, git_sha: r.git_sha, change_class: r.change_class, kind: "config", release_stage: r.stage, deploy_stage: stage, allowed, reasons, lkg: lkgFor(r.git_sha), budget: null, ...(recording ? { recorded: allowed, ...state.inject.gate_override } : {}) });
     save(state);
     if (!allowed) process.exit(3);
     return;
@@ -277,8 +278,12 @@ function run(state, m, rest) {
   }
   if (text.includes("migrate-main.ts")) {
     if (state.inject.plan_unavailable === true) fail("fake plan unavailable");
+    // `extra_pending_from`: fra og med plan nummer N rapporteres en ventende migrasjon som ikke finnes i diffen.
+    state.plans = (state.plans ?? 0) + 1;
+    save(state);
+    const extra = state.plans >= (state.inject.extra_pending_from ?? Infinity) ? ["099_hidden.sql"] : [];
     process.stdout.write(`migrate_effective_db_user=postgres\n${JSON.stringify({
-      msg: "migration_plan", pending: record.migrations.filter((n) => !state.applied.includes(n)), applied: record.migrations.filter((n) => state.applied.includes(n)).length,
+      msg: "migration_plan", pending: [...record.migrations.filter((n) => !state.applied.includes(n)), ...extra], applied: record.migrations.filter((n) => state.applied.includes(n)).length,
       checksum_mismatches: state.inject.checksum_mismatch ? [record.migrations[0]] : [], missing_checksum: [], unknown_applied: state.applied.filter((n) => !record.migrations.includes(n)).sort()
     })}\n`);
     return;
