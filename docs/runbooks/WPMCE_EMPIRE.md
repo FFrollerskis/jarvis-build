@@ -193,7 +193,7 @@ Kjente grenser:
 - Nødbremsen, nedgradert enhetstillit og suspendert hjemmedlemskap har ingen epoke: de stopper bare så lenge de varer. Oppheves de før grantet utløper, virker det igjen (høyst 5 minutter). Skal grantene dø, kall `revokeGrants` (virker også under nødbremsen).
 - `list` krever verken step-up eller en bestemt autentiseringsstyrke utover det eierporten (`isOwner`) selv godtar (men betrodd enhet): den viser egne virksomheter med egnethet, nivå og restricted-finans-merke. Eksponeringen av den må vurderes i del c.
 - Taket på 64 teller alle aktive oppføringer, også søppelrader som ikke kan inngå (f.eks. skrevet utenom tjenesten): de står i `list` med sperregrunn og opptar plass til eieren fjerner dem med `removeEntity`.
-- Startverdien til `organizations.security_tier_revision` kan velges av den som oppretter raden (også runtime), men har ikke sikkerhetsbetydning: bevisene sammenligner bare endringer, og etter opprettelsen kan telleren bare økes (av databasens trigger).
+- Kjent grense (`DEFERRED`): databasen validerer ikke startverdien til `organizations.security_tier_revision` ved opprettelse. Bevisene sammenligner bare endringer, og etter opprettelsen kan telleren bare økes (av databasens trigger).
 
 NOT VERIFIED:
 - Ingen flyt gjennom `main.ts` (ingen ruter i del b): alt er testet mot ekte Postgres direkte mot tjenesten og portene.
