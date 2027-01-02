@@ -1,4 +1,4 @@
-// WP-DX1b del a: konsumenten `ci.experience-ledger`, vakthundsjekken og eierens kommandolinje mot ekte Postgres (ingen prosesser startes; flyten gjennom main.ts og worker står i wpdx1b-flow.test.ts).
+// WP-DX1b del a: konsumenten `ci.experience-ledger`, vakthundsjekken og eierens kommandolinje mot ekte Postgres (ingen prosesser startes; flyten gjennom main.ts og worker står i systemharnessens wpdx1b-flow.test.ts).
 import { randomUUID } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";

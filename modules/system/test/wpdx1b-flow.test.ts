@@ -2,10 +2,11 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { OwnerDevice, System, buildServiceEnv, settleDailySchedulers, until, type ApiHandle, type ManagedProcess, type TenantSeed } from "../../../modules/system/src/index.ts";
+import { OwnerDevice, System, buildServiceEnv, settleDailySchedulers, until, type ApiHandle, type ManagedProcess, type TenantSeed } from "../src/index.ts";
 
 /**
- * WP-DX1b, FLYTTEST med de EKTE prosessene (`main.ts` og `worker-main.ts`, ekte migrering, runtime-rolle under RLS) mot embedded Postgres og en skriptet modell:
+ * WP-DX1b, FLYTTEST med de EKTE prosessene (`main.ts` og `worker-main.ts`, ekte migrering, runtime-rolle under RLS) mot embedded Postgres og en skriptet modell, i systemharnessen.
+ * Ikke en rad i flytmatrisen (den er lukket og krever eierens godkjenning), derfor utenfor `flows/` og i standard-suiten.
  * flagget AV = ingen hendelser eller markører og uendret jobbflyt; flagget PÅ = jobb ferdig -> rad i `events` -> utboks-konsumenten -> markøren flyttet -> erfaringen finnes uten å vente på femminuttersløkken.
  * Deretter: et nytt forsøk gir ingen hendelse, en annen tenant leveres aldri, en uleselig rad blokkerer -> vakthunden varsler -> eieren hopper auditert over med kommandolinjen -> leveringen går videre.
  * Modellen og Telegram er lokale fakes; ingenting forlater maskinen. Alt innhold er syntetisk.

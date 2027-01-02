@@ -8,7 +8,7 @@ import { EVENT_BACKBONE_FLAG, parseEventBackboneFlag, taskEventHooksFromEnv } fr
 import { createEventConsumers, startEventConsumers, type EventConsumerDeps } from "../src/event-consumers.ts";
 
 /**
- * WP-DX1b: flagget `JARVIS_EVENT_BACKBONE` og KOBLINGEN til riktige containere. Kjøretidsbeviset (ekte Postgres, ekte komposisjon) er `wpdx1b-flow.test.ts`.
+ * WP-DX1b: flagget `JARVIS_EVENT_BACKBONE` og KOBLINGEN til riktige containere. Kjøretidsbeviset (ekte Postgres, ekte komposisjon) er systemharnessens `wpdx1b-flow.test.ts`.
  */
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 const raw = (path: string): string => readFileSync(join(ROOT, path), "utf8");
