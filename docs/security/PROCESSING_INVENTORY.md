@@ -417,7 +417,7 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **Datakategori:** Virksomhets- og personreferanser (pseudonyme id-er, også hvem som la inn, fjernet og tilbakekalte), samtalereferansen (`session_id`/`removed_session_id`) og oppgave-id (`task_id`) i sammensetningen. Engangsposten har i tillegg enhetsreferansen (`device_id`), enhetsnøkkelens SHA-256-avtrykk, hashen av sesjonsgrantet (`session_grant_id`, SHA-256 av bærertokenet; selve tokenet lagres ikke), oppgave-id, sett-avtrykk, nivå, epoker og tider. Ingen fritekst, ingen innhold, ingen hemmeligheter (verken signaturer, tokens eller nøkler lagres). Migrasjon 192 legger i tillegg en monoton revisjonsteller på `organizations` for Company Lock-nivået (virksomhetsdata, ingen personopplysning).
 - **Retensjon:** Sammensetningen er historikkrader som ingen løp sletter (IDENTITY_SCAFFOLD i erasure-registeret; FK mot `tenants` uten `ON DELETE CASCADE`). Grant-posten slettes sammen med sesjonsgrantet den ble utstedt fra (sletting av samtalen og den faste oppryddingen av utløpte sesjonsgrant) og ved sletting av enhetsraden.
 - **Eksterne mottakere:** Ingen.
-- **Tabeller:** `empire_entities`, `empire_grants`, `empires`
+- **Tabeller:** `empire_entities`, `empire_sessions`, `empires`
 
 ### Identitets- og oppdragsprofilen (WP-JX6a, migrasjon 225; DORMANT bak `JARVIS_IDENTITY_PROFILE=on`, `NOT VERIFIED`)
 

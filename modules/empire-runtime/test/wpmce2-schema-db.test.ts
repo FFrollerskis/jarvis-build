@@ -15,7 +15,7 @@ const ENT = "t-mce2-ent";
 const ENT2 = "t-mce2-ent2";
 const OWNER = "person-mce2-owner";
 const STRANGER = "person-mce2-other";
-const TABLES = ["empires", "empire_entities", "empire_grants"] as const;
+const TABLES = ["empires", "empire_entities", "empire_sessions"] as const;
 
 let db: TierDb;
 let session: SeededSession;
@@ -70,11 +70,11 @@ const insertGrant = (overrides: Record<string, unknown> = {}, tenant = HOME): Pr
   const row = grantRow(overrides);
   const names = Object.keys(row);
   return inTenant(tenant, async (c) => {
-    await c.query(`INSERT INTO empire_grants (${names.join(", ")}) VALUES (${names.map((_, i) => `$${i + 1}`).join(", ")})`, names.map((n) => row[n]));
+    await c.query(`INSERT INTO empire_sessions (${names.join(", ")}) VALUES (${names.map((_, i) => `$${i + 1}`).join(", ")})`, names.map((n) => row[n]));
     return row["jti"] as string;
   });
 };
-const updateGrant = (jti: string, set: string, params: unknown[] = []): Promise<pg.QueryResult> => inTenant(HOME, (c) => c.query(`UPDATE empire_grants SET ${set} WHERE jti = $1`, [jti, ...params]));
+const updateGrant = (jti: string, set: string, params: unknown[] = []): Promise<pg.QueryResult> => inTenant(HOME, (c) => c.query(`UPDATE empire_sessions SET ${set} WHERE jti = $1`, [jti, ...params]));
 
 describe("192: tabeller, RLS og minste privilegium", () => {
   it("alle tre har FORCE RLS med tenant-policy, runtime har verken DELETE eller TRUNCATE og kan kun oppdatere de navngitte kolonnene", async () => {
@@ -95,7 +95,7 @@ describe("192: tabeller, RLS og minste privilegium", () => {
       )).map((r) => r.column_name);
     expect(await updatable("empires")).toEqual(["composition_epoch"]);
     expect(await updatable("empire_entities")).toEqual(["removed_at", "removed_by", "removed_session_id"]);
-    expect(await updatable("empire_grants")).toEqual(["consumed_at", "revoked_at", "revoked_by"]);
+    expect(await updatable("empire_sessions")).toEqual(["consumed_at", "revoked_at", "revoked_by"]);
   });
 
   it("ingen ny SECURITY DEFINER-funksjon, og empire-triggerfunksjonene har låst search_path", async () => {
@@ -234,28 +234,28 @@ describe("192: engangsposten for et grant", () => {
   it("kun forbruk og tilbakekall, hver én gang; alle andre felt uforanderlige", async () => {
     const jti = await insertGrant();
     expect((await updateGrant(jti, "consumed_at = now()")).rowCount).toBe(1);
-    await expect(updateGrant(jti, "consumed_at = now() + interval '1 second'")).rejects.toThrow(/empire_grant_consumption_immutable/);
-    await expect(updateGrant(jti, "consumed_at = NULL")).rejects.toThrow(/empire_grant_consumption_immutable/);
+    await expect(updateGrant(jti, "consumed_at = now() + interval '1 second'")).rejects.toThrow(/empire_session_consumption_immutable/);
+    await expect(updateGrant(jti, "consumed_at = NULL")).rejects.toThrow(/empire_session_consumption_immutable/);
     expect((await updateGrant(jti, "revoked_at = now(), revoked_by = $2", [OWNER])).rowCount).toBe(1);
-    await expect(updateGrant(jti, "revoked_at = NULL, revoked_by = NULL")).rejects.toThrow(/empire_grant_revocation_immutable/);
+    await expect(updateGrant(jti, "revoked_at = NULL, revoked_by = NULL")).rejects.toThrow(/empire_session_revocation_immutable/);
     for (const [column, value] of [["tier", "T3"], ["entity_set_hash", hex("other")], ["expires_at", new Date(Date.now() + 120_000).toISOString()], ["empire_epoch", 9], ["person_id", STRANGER]] as const) {
-      await expect(db.adminPool.query(`UPDATE empire_grants SET ${column} = $2 WHERE jti = $1`, [jti, value]), column).rejects.toThrow(/empire_grant_immutable/);
+      await expect(db.adminPool.query(`UPDATE empire_sessions SET ${column} = $2 WHERE jti = $1`, [jti, value]), column).rejects.toThrow(/empire_session_immutable/);
     }
   });
 
   it("et tilbakekalt grant kan ikke forbrukes, og en rad kan ikke settes inn som allerede brukt eller tilbakekalt", async () => {
     const jti = await insertGrant();
     await updateGrant(jti, "revoked_at = now(), revoked_by = $2", [OWNER]);
-    await expect(updateGrant(jti, "consumed_at = now()")).rejects.toThrow(/empire_grant_revoked/);
-    await expect(insertGrant({ consumed_at: new Date().toISOString() })).rejects.toThrow(/empire_grant_inserted_used/);
-    await expect(insertGrant({ revoked_at: new Date().toISOString(), revoked_by: OWNER })).rejects.toThrow(/empire_grant_inserted_used/);
+    await expect(updateGrant(jti, "consumed_at = now()")).rejects.toThrow(/empire_session_revoked/);
+    await expect(insertGrant({ consumed_at: new Date().toISOString() })).rejects.toThrow(/empire_session_inserted_used/);
+    await expect(insertGrant({ revoked_at: new Date().toISOString(), revoked_by: OWNER })).rejects.toThrow(/empire_session_inserted_used/);
   });
 
   it("T4, levetid over fem minutter, feil jti-form og en annen tenants sesjonsgrant/enhet avvises", async () => {
-    await expect(insertGrant({ tier: "T4" })).rejects.toThrow(/empire_grants_tier_check|violates check constraint/);
+    await expect(insertGrant({ tier: "T4" })).rejects.toThrow(/empire_sessions_tier_check|violates check constraint/);
     const now = Date.now();
-    await expect(insertGrant({ issued_at: new Date(now).toISOString(), expires_at: new Date(now + 5 * 60_000 + 1).toISOString() })).rejects.toThrow(/empire_grants_ttl_ck/);
-    await expect(insertGrant({ issued_at: new Date(now).toISOString(), expires_at: new Date(now).toISOString() })).rejects.toThrow(/empire_grants_ttl_ck/);
+    await expect(insertGrant({ issued_at: new Date(now).toISOString(), expires_at: new Date(now + 5 * 60_000 + 1).toISOString() })).rejects.toThrow(/empire_sessions_ttl_ck/);
+    await expect(insertGrant({ issued_at: new Date(now).toISOString(), expires_at: new Date(now).toISOString() })).rejects.toThrow(/empire_sessions_ttl_ck/);
     await expect(insertGrant({ jti: "short" })).rejects.toThrow(/violates check constraint/);
     await expect(insertGrant({ session_grant_id: otherSession.session_grant_id })).rejects.toThrow(/violates foreign key/);
     await expect(insertGrant({ device_id: "dev-mce2-schema-other" })).rejects.toThrow(/violates foreign key/);
@@ -268,6 +268,6 @@ describe("192: engangsposten for et grant", () => {
     await db.adminPool.query("UPDATE session_grants SET expires_at = now() - interval '40 days' WHERE grant_id = $1", [short.session_grant_id]);
     await db.appPool.query("SELECT * FROM prune_operational_data()");
     expect((await rows("SELECT 1 FROM session_grants WHERE grant_id = $1", [short.session_grant_id]))).toHaveLength(0);
-    expect((await rows("SELECT 1 FROM empire_grants WHERE jti = $1", [jti]))).toHaveLength(0);
+    expect((await rows("SELECT 1 FROM empire_sessions WHERE jti = $1", [jti]))).toHaveLength(0);
   });
 });

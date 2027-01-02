@@ -88,7 +88,7 @@ describe("MCE2 grunnflyten", () => {
       entities: [{ entity_id: one, role: "owner" }, { entity_id: two, role: "owner" }]
     });
     expect(Date.parse(grant.expires_at) - Date.parse(grant.issued_at)).toBeLessThanOrEqual(5 * 60_000);
-    const stored = (await q("SELECT tenant_id, person_id, session_grant_id, device_id, tier, entity_set_hash, consumed_at FROM empire_grants WHERE jti = $1", [grant.jti])).rows[0];
+    const stored = (await q("SELECT tenant_id, person_id, session_grant_id, device_id, tier, entity_set_hash, consumed_at FROM empire_sessions WHERE jti = $1", [grant.jti])).rows[0];
     expect(stored).toMatchObject({ tenant_id: w.home, person_id: w.owner, session_grant_id: w.session.session_grant_id, device_id: w.device, tier: "T1", entity_set_hash: grant.entity_set_hash, consumed_at: null });
 
     const navigated = await w.navigate(grant);
@@ -158,7 +158,7 @@ describe("MCE2 hvem som får", () => {
     expect(await attempts(w.callerFor(w.session, { tenant_id: "t-annen" }))).toEqual(["not_home_tenant", "not_home_tenant", "not_home_tenant"]);
     expect(await attempts(w.callerFor(w.session, { delegation_id: "deleg-1" }))).toEqual(["not_owner", "not_owner", "not_owner"]);
     expect(await attempts({ identity: w.session.identity, session_grant_id: "0".repeat(64) })).toEqual(["session_invalid", "session_invalid", "session_invalid"]);
-    expect((await q("SELECT count(*)::int AS n FROM empire_grants WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(0);
+    expect((await q("SELECT count(*)::int AS n FROM empire_sessions WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(0);
     expect((await auditRows(db, w.home, "empire.grant_denied")).length).toBeGreaterThan(0);
     // Enhetens tillit og tilbakekall.
     await limitDevice(db, w.device, w.owner);
@@ -252,7 +252,7 @@ describe("MCE2 hvem som får", () => {
     const named = { ...w.caller, task_id: "task-123" };
     expect((await w.service.addEntity(named, { entity_id: one })).ok).toBe(true);
     const grant = await w.issue([one], named);
-    const row = (await q("SELECT task_id, source FROM empire_grants WHERE jti = $1", [grant.jti])).rows[0];
+    const row = (await q("SELECT task_id, source FROM empire_sessions WHERE jti = $1", [grant.jti])).rows[0];
     expect(row).toEqual({ task_id: "task-123", source: "api" });
     expect((await q("SELECT task_id, source, session_id FROM empire_entities WHERE tenant_id = $1", [w.home])).rows).toEqual([{ task_id: "task-123", source: "api", session_id: w.session.identity.session_id }]);
     expect((await q("SELECT DISTINCT task_id FROM audit_events WHERE tenant_id = $1 AND type LIKE 'empire.%' AND type <> 'empire.tier_assigned'", [w.home])).rows.map((r) => r.task_id)).toContain("task-123");
@@ -696,7 +696,7 @@ describe("MCE2 adversarielt", () => {
     const before = await epochNow();
     const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
     try {
-      for (const needle of ["UPDATE empire_grants SET revoked_at", "INSERT INTO audit_events"]) {
+      for (const needle of ["UPDATE empire_sessions SET revoked_at", "INSERT INTO audit_events"]) {
         let armed = false;
         const hook = hookedPool(db.appPool, (sql) => armed && sql.includes(needle), async () => {
           throw new Error("injisert");
@@ -755,7 +755,7 @@ describe("MCE2 kontroller som holder alene", () => {
       expect(hook.fired()).toBe(true);
       expect(reasonOf(outcome)).toBe("kill_switch_active");
       expect((await grantRow(db, issued.grant.jti))?.consumed_at).not.toBeNull();
-      expect((await q("SELECT count(*)::int AS n FROM empire_grants WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(1);
+      expect((await q("SELECT count(*)::int AS n FROM empire_sessions WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(1);
     } finally {
       await w.killSwitch.deactivateDurable(w.owner);
     }
@@ -784,12 +784,12 @@ describe("MCE2 kontroller som holder alene", () => {
     expect(hook.fired()).toBe(true);
     expect(reasonOf(outcome)).toBe("stale_empire_epoch");
     expect((await grantRow(db, issued.grant.jti))?.consumed_at).not.toBeNull();
-    expect((await q("SELECT count(*)::int AS n FROM empire_grants WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(1);
+    expect((await q("SELECT count(*)::int AS n FROM empire_sessions WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(1);
   });
 
   it("«tilbakekall alle» rett før rotasjonens nye grant skrives: det nye grantet virker aldri", async () => {
     const w = await world("rev-rotert");
-    const { hook, service, arm } = hookedService(w, "INSERT INTO empire_grants", 1, () => w.service.revokeGrants(w.caller));
+    const { hook, service, arm } = hookedService(w, "INSERT INTO empire_sessions", 1, () => w.service.revokeGrants(w.caller));
     const issued = await service.issueGrant(w.caller, { entity_ids: w.entities });
     if (!issued.ok) throw new Error(issued.reason);
     arm();
@@ -801,7 +801,7 @@ describe("MCE2 kontroller som holder alene", () => {
 
   it("«tilbakekall alle» rett før en vanlig utstedelse skrives: grantet virker aldri", async () => {
     const w = await world("rev-utsted");
-    const { hook, service, arm } = hookedService(w, "INSERT INTO empire_grants", 1, () => w.service.revokeGrants(w.caller));
+    const { hook, service, arm } = hookedService(w, "INSERT INTO empire_sessions", 1, () => w.service.revokeGrants(w.caller));
     arm();
     const issued = await service.issueGrant(w.caller, { entity_ids: w.entities });
     if (!issued.ok) throw new Error(issued.reason);
@@ -827,13 +827,13 @@ describe("MCE2 kontroller som holder alene", () => {
     // Posten er alt forbrukt (ingenting å merke), men rotasjonen stoppes likevel.
     expect(receipt).toEqual({ ok: true, revoked: 0 });
     expect(reasonOf(outcome)).toBe("stale_empire_epoch");
-    expect((await q("SELECT count(*)::int AS n FROM empire_grants WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(1);
+    expect((await q("SELECT count(*)::int AS n FROM empire_sessions WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(1);
   });
 
   it("tilbakekall av det forbrukte beviset rett før det roterte grantet skrives: etterfølgeren virker aldri", async () => {
     const w = await world("ett-rotert");
     let jti = "";
-    const { hook, service, arm } = hookedService(w, "INSERT INTO empire_grants", 1, () => w.service.revokeGrants(w.caller, { jti }));
+    const { hook, service, arm } = hookedService(w, "INSERT INTO empire_sessions", 1, () => w.service.revokeGrants(w.caller, { jti }));
     const issued = await service.issueGrant(w.caller, { entity_ids: w.entities });
     if (!issued.ok) throw new Error(issued.reason);
     jti = issued.grant.jti;
@@ -862,7 +862,7 @@ describe("MCE2 kontroller som holder alene", () => {
     const outcome = await service.issueGrant(w.caller, { entity_ids: w.entities });
     expect(hook.fired()).toBe(true);
     expect(reasonOf(outcome)).toBe("session_revoked");
-    expect((await q("SELECT count(*)::int AS n FROM empire_grants WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(0);
+    expect((await q("SELECT count(*)::int AS n FROM empire_sessions WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(0);
   });
 
   it("et sesjonsgrant som tilbakekalles midt i en navigasjon, gir sikkerhetshendelse og brenner ikke grantet", async () => {
@@ -890,7 +890,7 @@ describe("MCE2 kontroller som holder alene", () => {
     expect(reasonOf(outcome)).toBe("session_revoked");
     expect(outcome.ok === false && outcome.security_event).toMatchObject({ kind: "revoked_credential_used", claims_verified: true, jti: issued.grant.jti });
     expect((await grantRow(db, issued.grant.jti))?.consumed_at).not.toBeNull();
-    expect((await q("SELECT count(*)::int AS n FROM empire_grants WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(1);
+    expect((await q("SELECT count(*)::int AS n FROM empire_sessions WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(1);
   });
 
   it("en uventet databasefeil er et avslag uten detaljer: ingen kast, ingenting utstedt, og feilteksten logges ikke", async () => {
@@ -905,14 +905,14 @@ describe("MCE2 kontroller som holder alene", () => {
     };
     const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
     try {
-      const count = async (): Promise<number> => (await q("SELECT count(*)::int AS n FROM empire_grants WHERE tenant_id = $1", [w.home])).rows[0].n as number;
-      const issuing = failing("INSERT INTO empire_grants");
+      const count = async (): Promise<number> => (await q("SELECT count(*)::int AS n FROM empire_sessions WHERE tenant_id = $1", [w.home])).rows[0].n as number;
+      const issuing = failing("INSERT INTO empire_sessions");
       issuing.arm();
       expect(await issuing.service.issueGrant(w.caller, { entity_ids: w.entities })).toEqual({ ok: false, reason: "unavailable" });
       expect(issuing.hook.fired()).toBe(true);
       expect(await count()).toBe(1);
       // Feil under rotasjonen: det brukte grantet forblir brukt, men verken oversikt eller nytt grant gis.
-      const rotating = failing("INSERT INTO empire_grants");
+      const rotating = failing("INSERT INTO empire_sessions");
       const own = await rotating.service.issueGrant(w.caller, { entity_ids: w.entities });
       if (!own.ok) throw new Error(own.reason);
       rotating.arm();
@@ -953,7 +953,7 @@ describe("MCE2 kontroller som holder alene", () => {
     const outcome = await service.issueGrant(w.caller, { entity_ids: w.entities });
     expect(hook.fired()).toBe(true);
     expect(reasonOf(outcome)).toBe("not_in_empire");
-    expect((await q("SELECT count(*)::int AS n FROM empire_grants WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(0);
+    expect((await q("SELECT count(*)::int AS n FROM empire_sessions WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(0);
   });
 
   it("en enhet som nedgraderes mellom presentatørsjekken og epokelesingen gir ingen grant", async () => {
@@ -963,7 +963,7 @@ describe("MCE2 kontroller som holder alene", () => {
     const outcome = await service.issueGrant(w.caller, { entity_ids: w.entities });
     expect(hook.fired()).toBe(true);
     expect(reasonOf(outcome)).toBe("device_revoked");
-    expect((await q("SELECT count(*)::int AS n FROM empire_grants WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(0);
+    expect((await q("SELECT count(*)::int AS n FROM empire_sessions WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(0);
   });
 });
 

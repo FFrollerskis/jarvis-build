@@ -150,6 +150,6 @@ export async function auditRows(db: TierDb, tenant: string, type: string): Promi
 }
 
 export async function grantRow(db: TierDb, jti: string): Promise<{ consumed_at: Date | null; revoked_at: Date | null } | undefined> {
-  const result = await db.adminPool.query("SELECT consumed_at, revoked_at FROM empire_grants WHERE jti = $1", [jti]);
+  const result = await db.adminPool.query("SELECT consumed_at, revoked_at FROM empire_sessions WHERE jti = $1", [jti]);
   return result.rows[0];
 }

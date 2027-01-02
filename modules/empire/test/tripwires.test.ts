@@ -694,14 +694,14 @@ describe("K7(c): strukturell vakt - ren pakke uten DB/fil/nettverk, uten nøkkel
   });
 });
 
-describe("K7: DORMANT (WP-MCE1/MCE2) - tier-registeret (migrasjon 191), empire-/grant-lagringen (migrasjon 192) og flagget finnes, AV som standard; ingen dashboard-, sesjons- eller cache-tabell og ingen flere flagg", () => {
+describe("K7: DORMANT (WP-MCE1/MCE2) - tier-registeret (migrasjon 191), empire-/grant-lagringen (migrasjon 192, med `empire_sessions` som grant-registeret) og flagget finnes, AV som standard; ingen dashboard- eller cache-tabell og ingen flere flagg", () => {
   const outsideEmpire = (file: SourceFile): boolean => !file.path.startsWith("modules/empire/");
   const tableOffenders = (files: readonly SourceFile[]): string[] => files.filter((file) => file.path.endsWith(".sql") && outsideEmpire(file) && EMPIRE_TABLE_PATTERN.test(file.text)).map((file) => file.path);
   const flagOffenders = (files: readonly SourceFile[]): string[] => files.filter((file) => outsideEmpire(file) && EMPIRE_FLAG_PATTERN.test(file.text)).map((file) => file.path);
   /** Lukket: nøyaktig disse migrasjonene nevner Empire-lagring, og oppretter nøyaktig disse tabellene (en ny tabell er en bevisst endring her). */
   const EMPIRE_MIGRATIONS: Readonly<Record<string, readonly string[]>> = {
     "191_entity_security_tiers.sql": ["entity_security_tiers", "entity_security_tier_events"],
-    "192_empire_grants.sql": ["empires", "empire_entities", "empire_grants"]
+    "192_empire_sessions.sql": ["empires", "empire_entities", "empire_sessions"]
   };
   /** Lukket liste over filer (utenfor modules/empire) som nevner flagget. */
   const FLAG_FILES: readonly string[] = [
@@ -728,15 +728,16 @@ describe("K7: DORMANT (WP-MCE1/MCE2) - tier-registeret (migrasjon 191), empire-/
     return files.map((name) => ({ name, text: readFileSync(join(directory, name), "utf8") }));
   };
 
-  it("kun migrasjon 191 og 192 nevner Empire-lagring, og hver oppretter nøyaktig sine tabeller (ingen empire_sessions, dashboard eller cache)", () => {
+  it("kun migrasjon 191 og 192 nevner Empire-lagring, og hver oppretter nøyaktig sine tabeller (ingen dashboard eller cache; `empire_sessions` er KUN grant-registeret)", () => {
     const offenders = migrations().filter((m) => EMPIRE_TABLE_PATTERN.test(m.text)).sort((a, b) => (a.name < b.name ? -1 : 1));
     expect(offenders.map((m) => m.name)).toEqual(Object.keys(EMPIRE_MIGRATIONS));
     for (const m of offenders) {
       expect([...m.text.matchAll(/CREATE TABLE\s+(\w+)/g)].map((match) => match[1]), m.name).toEqual(EMPIRE_MIGRATIONS[m.name]);
-      expect(m.text, m.name).not.toMatch(/\bempire_(sessions?|dashboards?|caches?|aggregates?)\b/i);
+      // `empire_sessions` (flertall) er grant-registeret konstitusjonsvakten tillater; en egen `empire_session`-tabell, dashboard, cache eller aggregat finnes ikke.
+      expect(m.text, m.name).not.toMatch(/\bempire_(session|dashboards?|caches?|aggregates?)\b/i);
     }
     // 191 er tier-registeret alene: ingen sammensetning eller grant der.
-    expect((offenders[0] as { text: string }).text).not.toMatch(/\b(empires|empire_entities|empire_grants)\b/i);
+    expect((offenders[0] as { text: string }).text).not.toMatch(/\b(empires|empire_entities|empire_sessions)\b/i);
   });
 
   it("B-L5: ingen andre SQL-filer i NOEN skannet katalog (migrasjoner, ops, infra, moduler) nevner empire-tabeller eller tier-lagring", () => {
@@ -772,7 +773,7 @@ describe("K7: DORMANT (WP-MCE1/MCE2) - tier-registeret (migrasjon 191), empire-/
       ["SQL utenfor migrasjoner (empire_sessions)", "infra/local/zz.sql", "CREATE TABLE empire_sessions (id text);"],
       ["SQL i ops (entity_security_tiers)", "ops/memory/zz.sql", "CREATE TABLE entity_security_tiers (id text);"],
       ["entity_security_tier (entall)", "modules/memory/src/zz.sql", "ALTER TABLE entity_security_tier ADD COLUMN x int;"],
-      ["store bokstaver", "ops/x/zz.sql", "create table EMPIRE_GRANTS (id text);"]
+      ["store bokstaver", "ops/x/zz.sql", "create table EMPIRE_SESSIONS (id text);"]
     ])("tabellvakten felles: %s", (_label, path, text) => {
       expect(tableOffenders([file(path, text)])).toEqual([path]);
     });

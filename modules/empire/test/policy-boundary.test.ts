@@ -215,7 +215,7 @@ function staleMembershipEpochOwners(files: ReadonlyArray<{ readonly path: string
  * WP-MCE2: migrasjon 192 lagrer grantets engangspost, så kolonnene bærer settets hash og de fire epokene. NØYAKTIG den filen er unntatt for disse kolonnenavnene; kodetokens (kontrakt, bevis, pakkenavn) er like forbudt
  * der som ellers, og ingen policy-, gateway-, identitets- eller annen kjernefil kjenner kolonnenavnene.
  */
-const GRANT_STORAGE_MIGRATION = "modules/core/src/db/migrations/192_empire_grants.sql";
+const GRANT_STORAGE_MIGRATION = "modules/core/src/db/migrations/192_empire_sessions.sql";
 const GRANT_STORAGE_COLUMNS = ["entity_set_hash", "empire_epoch", "tier_epoch", "membership_epoch"] as const;
 const GRANT_STORAGE_COLUMN_PATTERN = new RegExp(`\\b(${GRANT_STORAGE_COLUMNS.join("|")})\\b`, "g");
 /** Kolonnenavn unntaket gir rom for men filen ikke lenger bærer: unntaket skal da snevres inn. */

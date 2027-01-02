@@ -188,7 +188,7 @@ const BASELINE_REASON: Record<string, string> = {
   // CASCADED: slettes via FK-kaskade fra en tabell planen allerede sletter (074)
   session_grants: "CASCADED",
   // WP-MCE2 (migrasjon 192): grant-posten følger sesjonsgrantet (ON DELETE CASCADE): slettes samtalen, slettes posten; et ukjent `jti` nektes alltid, så slettingen er fail closed.
-  empire_grants: "CASCADED",
+  empire_sessions: "CASCADED",
   // Q-44 (D-435, migrasjon 081): koblingstabellen fikk tenant_id; ON DELETE CASCADE fra incident_diagnoses (komposittnøkkel) fjerner lenkene når diagnosene slettes.
   incident_diagnosis_evidence: "CASCADED",
   // WP-E1 (JARVIS-068, migrasjon 096): varig overgangshistorikk. ON DELETE CASCADE fra incidents (komposittnøkkel) fjerner den når hendelsen slettes; en BEFORE DELETE-vakt

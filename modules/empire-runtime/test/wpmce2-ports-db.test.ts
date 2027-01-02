@@ -214,7 +214,7 @@ describe("MCE2 engangsporten", () => {
     const cause: DenialCause = {};
     await expect(guard(presenter, cause).consume({ ...entry, jti: "z".repeat(32) }, w.now())).rejects.toThrow("grant_unknown");
     expect(cause.reason).toBe("grant_unknown");
-    expect((await q("SELECT consumed_at FROM empire_grants WHERE jti = $1", [grant.jti])).rows[0].consumed_at).toBeNull();
+    expect((await q("SELECT consumed_at FROM empire_sessions WHERE jti = $1", [grant.jti])).rows[0].consumed_at).toBeNull();
     const results = await Promise.all([guard().consume(entry, w.now()), guard().consume(entry, w.now()), guard().consume(entry, w.now())]);
     expect(results.filter((r) => r === "fresh")).toHaveLength(1);
     expect(results.filter((r) => r === "replayed")).toHaveLength(2);

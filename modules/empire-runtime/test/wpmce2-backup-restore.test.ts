@@ -47,7 +47,7 @@ describe("MCE2 logisk sikkerhetskopi: sammensetningen overlever", () => {
   it("empiren og alle historikkrader (også fjernede) gjenopprettes rad for rad, epoken ikke dobbelttelt, grant-poster tas ikke med", async () => {
     expect((await readFile(join(dir, "empires.ndjson"), "utf8")).split("\n").filter(Boolean)).toHaveLength(1);
     expect((await readFile(join(dir, "empire_entities.ndjson"), "utf8")).split("\n").filter(Boolean)).toHaveLength(2);
-    await expect(readFile(join(dir, "empire_grants.ndjson"), "utf8")).rejects.toThrow(/ENOENT/);
+    await expect(readFile(join(dir, "empire_sessions.ndjson"), "utf8")).rejects.toThrow(/ENOENT/);
     expect(await dump(target, "empires", "empire_id")).toBe(await dump(db.adminPool, "empires", "empire_id"));
     expect(await dump(target, "empire_entities", "entry_id")).toBe(await dump(db.adminPool, "empire_entities", "entry_id"));
     expect((await target.query("SELECT composition_epoch::int AS e FROM empires WHERE empire_id = 'emp-bk'")).rows[0]).toEqual({ e: 3 });

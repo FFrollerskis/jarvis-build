@@ -270,7 +270,7 @@ export function createEmpireService(deps: EmpireServiceDeps): EmpireService {
 
     await withTenantTransaction(deps.pool, home, async (client) => {
       await client.query(
-        `INSERT INTO empire_grants
+        `INSERT INTO empire_sessions
            (jti, tenant_id, person_id, empire_id, session_grant_id, device_id, device_key_fingerprint, entity_set_hash, tier, membership_epoch, policy_epoch, tier_epoch, empire_epoch, source, task_id, issued_at, expires_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
         [
@@ -405,7 +405,7 @@ export function createEmpireService(deps: EmpireServiceDeps): EmpireService {
           // HVERT tilbakekall (ett jti eller alle) øker empire-epoken i SAMME transaksjon, også når ingen rad treffes: et forbrukt bevis kan ha en rotasjon i gang, og etterfølgeren (eller en samtidig utstedelse) ble til før tilbakekallet og blir foreldet. Prisen: eierens andre ubrukte bevis blir også foreldet og må hentes på nytt.
           await client.query("UPDATE empires SET composition_epoch = composition_epoch + 1 WHERE tenant_id = $1 AND person_id = $2", [home, presenter.person_id]);
           const result = await client.query(
-            `UPDATE empire_grants SET revoked_at = clock_timestamp(), revoked_by = $2
+            `UPDATE empire_sessions SET revoked_at = clock_timestamp(), revoked_by = $2
               WHERE tenant_id = $1 AND person_id = $2 AND revoked_at IS NULL AND consumed_at IS NULL AND ($3::text IS NULL OR jti = $3)`,
             [home, presenter.person_id, jti]
           );

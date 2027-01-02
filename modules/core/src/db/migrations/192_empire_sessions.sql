@@ -3,7 +3,9 @@
 --
 -- jarvis-class: empires ORG_OWNED
 -- jarvis-class: empire_entities ORG_OWNED
--- jarvis-class: empire_grants ORG_OWNED
+-- jarvis-class: empire_sessions ORG_OWNED
+--
+-- NAVN: `empire_sessions` er MC-E2 sitt grant-register (det eneste empire-navnet konstitusjonsvakten for parallelle identitetsmodeller tillater). Det er IKKE en sesjons- eller identitetsmodell: radene er engangsposter for et navigasjonsbevis og gir aldri tilgang.
 --
 -- MODELL: empiren bor i eierens HJEMTENANT (radene er synlige kun i den tenanten). Høyst én empire per (tenant, eier). Sammensetningen er historikkrader (aldri slettet, aldri gjenåpnet): hver innmelding/fjerning øker `composition_epoch` med nøyaktig 1 i SAMME transaksjon.
 -- Ethvert tilbakekall (ett jti eller alle) øker den også, i samme transaksjon, så et grant som skrives samtidig, også etterfølgeren til et forbrukt grant, blir foreldet.
@@ -49,7 +51,7 @@ CREATE TABLE empire_entities (
 CREATE UNIQUE INDEX empire_entities_active_uk ON empire_entities (tenant_id, empire_id, entity_tenant_id) WHERE removed_at IS NULL;
 CREATE INDEX empire_entities_empire_idx ON empire_entities (tenant_id, empire_id, added_at);
 
-CREATE TABLE empire_grants (
+CREATE TABLE empire_sessions (
   jti                    text        PRIMARY KEY CHECK (jti ~ '^[A-Za-z0-9_.:-]{16,128}$'),
   tenant_id              text        NOT NULL REFERENCES tenants (tenant_id),
   person_id              text        NOT NULL,
@@ -72,15 +74,15 @@ CREATE TABLE empire_grants (
   revoked_at             timestamptz,
   revoked_by             text        CHECK (revoked_by IS NULL OR char_length(revoked_by) BETWEEN 1 AND 200),
   created_at             timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT empire_grants_ttl_ck CHECK (expires_at > issued_at AND expires_at - issued_at <= interval '5 minutes'),
-  CONSTRAINT empire_grants_revocation_ck CHECK ((revoked_at IS NULL) = (revoked_by IS NULL)),
-  CONSTRAINT empire_grants_owner_fk FOREIGN KEY (person_id, tenant_id) REFERENCES person_tenants (person_id, tenant_id),
-  CONSTRAINT empire_grants_empire_fk FOREIGN KEY (tenant_id, empire_id) REFERENCES empires (tenant_id, empire_id),
-  CONSTRAINT empire_grants_session_grant_fk FOREIGN KEY (tenant_id, session_grant_id) REFERENCES session_grants (tenant_id, grant_id) ON DELETE CASCADE,
-  CONSTRAINT empire_grants_device_fk FOREIGN KEY (tenant_id, device_id) REFERENCES devices (tenant_id, device_id) ON DELETE CASCADE
+  CONSTRAINT empire_sessions_ttl_ck CHECK (expires_at > issued_at AND expires_at - issued_at <= interval '5 minutes'),
+  CONSTRAINT empire_sessions_revocation_ck CHECK ((revoked_at IS NULL) = (revoked_by IS NULL)),
+  CONSTRAINT empire_sessions_owner_fk FOREIGN KEY (person_id, tenant_id) REFERENCES person_tenants (person_id, tenant_id),
+  CONSTRAINT empire_sessions_empire_fk FOREIGN KEY (tenant_id, empire_id) REFERENCES empires (tenant_id, empire_id),
+  CONSTRAINT empire_sessions_session_grant_fk FOREIGN KEY (tenant_id, session_grant_id) REFERENCES session_grants (tenant_id, grant_id) ON DELETE CASCADE,
+  CONSTRAINT empire_sessions_device_fk FOREIGN KEY (tenant_id, device_id) REFERENCES devices (tenant_id, device_id) ON DELETE CASCADE
 );
-CREATE INDEX empire_grants_session_grant_idx ON empire_grants (tenant_id, session_grant_id);
-CREATE INDEX empire_grants_device_idx ON empire_grants (tenant_id, device_id);
+CREATE INDEX empire_sessions_session_grant_idx ON empire_sessions (tenant_id, session_grant_id);
+CREATE INDEX empire_sessions_device_idx ON empire_sessions (tenant_id, device_id);
 
 -- Empiren: identitet og proveniens er uforanderlig; epoken starter på 0 og kan kun øke med 1.
 CREATE FUNCTION jarvis_empire_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
@@ -159,11 +161,11 @@ ALTER TABLE empire_entities ENABLE ALWAYS TRIGGER empire_entities_no_delete;
 ALTER TABLE empire_entities ENABLE ALWAYS TRIGGER empire_entities_no_truncate;
 
 -- Grant-posten: kun forbruk og tilbakekall, hver én gang. Et tilbakekalt grant kan aldri forbrukes.
-CREATE FUNCTION jarvis_empire_grant_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+CREATE FUNCTION jarvis_empire_session_guard() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
     IF NEW.consumed_at IS NOT NULL OR NEW.revoked_at IS NOT NULL OR NEW.revoked_by IS NOT NULL THEN
-      RAISE EXCEPTION 'empire_grant_inserted_used: %', NEW.jti USING ERRCODE = '23514';
+      RAISE EXCEPTION 'empire_session_inserted_used: %', NEW.jti USING ERRCODE = '23514';
     END IF;
     NEW.created_at := now();
     RETURN NEW;
@@ -173,21 +175,21 @@ BEGIN
      IS DISTINCT FROM
      (OLD.jti, OLD.tenant_id, OLD.person_id, OLD.empire_id, OLD.session_grant_id, OLD.device_id, OLD.device_key_fingerprint, OLD.entity_set_hash, OLD.tier,
       OLD.membership_epoch, OLD.policy_epoch, OLD.tier_epoch, OLD.empire_epoch, OLD.source, OLD.task_id, OLD.issued_at, OLD.expires_at, OLD.created_at) THEN
-    RAISE EXCEPTION 'empire_grant_immutable: %', OLD.jti USING ERRCODE = '23514';
+    RAISE EXCEPTION 'empire_session_immutable: %', OLD.jti USING ERRCODE = '23514';
   END IF;
   IF OLD.consumed_at IS NOT NULL AND NEW.consumed_at IS DISTINCT FROM OLD.consumed_at THEN
-    RAISE EXCEPTION 'empire_grant_consumption_immutable: %', OLD.jti USING ERRCODE = '23514';
+    RAISE EXCEPTION 'empire_session_consumption_immutable: %', OLD.jti USING ERRCODE = '23514';
   END IF;
   IF OLD.revoked_at IS NOT NULL AND (NEW.revoked_at, NEW.revoked_by) IS DISTINCT FROM (OLD.revoked_at, OLD.revoked_by) THEN
-    RAISE EXCEPTION 'empire_grant_revocation_immutable: %', OLD.jti USING ERRCODE = '23514';
+    RAISE EXCEPTION 'empire_session_revocation_immutable: %', OLD.jti USING ERRCODE = '23514';
   END IF;
   IF OLD.consumed_at IS NULL AND NEW.consumed_at IS NOT NULL AND (OLD.revoked_at IS NOT NULL OR NEW.revoked_at IS NOT NULL) THEN
-    RAISE EXCEPTION 'empire_grant_revoked: %', OLD.jti USING ERRCODE = '23514';
+    RAISE EXCEPTION 'empire_session_revoked: %', OLD.jti USING ERRCODE = '23514';
   END IF;
   RETURN NEW;
 END
 $$;
-CREATE TRIGGER empire_grants_guard BEFORE INSERT OR UPDATE ON empire_grants FOR EACH ROW EXECUTE FUNCTION jarvis_empire_grant_guard();
+CREATE TRIGGER empire_sessions_guard BEFORE INSERT OR UPDATE ON empire_sessions FOR EACH ROW EXECUTE FUNCTION jarvis_empire_session_guard();
 
 ALTER TABLE empires ENABLE ROW LEVEL SECURITY;
 ALTER TABLE empires FORCE ROW LEVEL SECURITY;
@@ -199,9 +201,9 @@ ALTER TABLE empire_entities FORCE ROW LEVEL SECURITY;
 CREATE POLICY empire_entities_tenant ON empire_entities
   USING (tenant_id = current_setting('jarvis.tenant_id', true))
   WITH CHECK (tenant_id = current_setting('jarvis.tenant_id', true));
-ALTER TABLE empire_grants ENABLE ROW LEVEL SECURITY;
-ALTER TABLE empire_grants FORCE ROW LEVEL SECURITY;
-CREATE POLICY empire_grants_tenant ON empire_grants
+ALTER TABLE empire_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE empire_sessions FORCE ROW LEVEL SECURITY;
+CREATE POLICY empire_sessions_tenant ON empire_sessions
   USING (tenant_id = current_setting('jarvis.tenant_id', true))
   WITH CHECK (tenant_id = current_setting('jarvis.tenant_id', true));
 
@@ -210,14 +212,14 @@ REVOKE ALL ON TABLE empires FROM PUBLIC;
 REVOKE ALL ON TABLE empires FROM jarvis_app, jarvis_definer;
 REVOKE ALL ON TABLE empire_entities FROM PUBLIC;
 REVOKE ALL ON TABLE empire_entities FROM jarvis_app, jarvis_definer;
-REVOKE ALL ON TABLE empire_grants FROM PUBLIC;
-REVOKE ALL ON TABLE empire_grants FROM jarvis_app, jarvis_definer;
+REVOKE ALL ON TABLE empire_sessions FROM PUBLIC;
+REVOKE ALL ON TABLE empire_sessions FROM jarvis_app, jarvis_definer;
 GRANT SELECT, INSERT ON empires TO jarvis_app;
 GRANT UPDATE (composition_epoch) ON empires TO jarvis_app;
 GRANT SELECT, INSERT ON empire_entities TO jarvis_app;
 GRANT UPDATE (removed_at, removed_by, removed_session_id) ON empire_entities TO jarvis_app;
-GRANT SELECT, INSERT ON empire_grants TO jarvis_app;
-GRANT UPDATE (consumed_at, revoked_at, revoked_by) ON empire_grants TO jarvis_app;
+GRANT SELECT, INSERT ON empire_sessions TO jarvis_app;
+GRANT UPDATE (consumed_at, revoked_at, revoked_by) ON empire_sessions TO jarvis_app;
 
 -- Company Lock-nivået (`organizations.security_tier`) inngår i navigasjonsbevisets policyepoke: en endret verdi gjør utstedte bevis foreldet. Telleren er MONOTON og databasens egen (kun denne triggeren øker den; en direkte skriving avvises, som
 -- `person_tenants.membership_epoch`), så A -> B -> A aldri gjør et gammelt bevis gyldig igjen. Ingen ny rettighet: runtime har fortsatt kun SELECT, INSERT på organizations. Står sist, så ALTER-låsen på organizations holdes kortest mulig.

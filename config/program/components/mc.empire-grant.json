@@ -34,13 +34,13 @@
   "state_store": {
     "tables": [
       "empire_entities",
-      "empire_grants",
+      "empire_sessions",
       "empires"
     ],
     "planned_tables": [],
     "runtime_tables": [],
     "migrations": [
-      "192_empire_grants.sql"
+      "192_empire_sessions.sql"
     ],
     "services": [],
     "files": []

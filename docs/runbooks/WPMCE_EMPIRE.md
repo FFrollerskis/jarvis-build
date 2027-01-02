@@ -179,7 +179,8 @@ Det finnes ingen autoritativ risikoeskaleringskilde ennå; verifikatorens `risk_
 
 ### 9.4 Lagring, flagg, aktivering og rollback
 
-- Migrasjon 192: `empires`, `empire_entities`, `empire_grants` (ORG_OWNED, RLS FORCE), `UNIQUE (tenant_id, grant_id)` på `session_grants` og kolonnen `organizations.security_tier_revision` med en trigger (bare databasen øker den; en direkte skriving avvises). Sammensetningen slettes aldri (historikk), `composition_epoch` økes av en trigger i samme transaksjon; `empire_grants` følger sesjonsgrantet og enheten ved opprydding.
+- Migrasjon 192 (`192_empire_sessions.sql`): `empires`, `empire_entities`, `empire_sessions` (ORG_OWNED, RLS FORCE), `UNIQUE (tenant_id, grant_id)` på `session_grants` og kolonnen `organizations.security_tier_revision` med en trigger (bare databasen øker den; en direkte skriving avvises). Sammensetningen slettes aldri (historikk), `composition_epoch` økes av en trigger i samme transaksjon; `empire_sessions` følger sesjonsgrantet og enheten ved opprydding.
+- Navnet `empire_sessions` er MC-E2 sitt **grant-register** (engangspostene for navigasjonsbeviset). Det er det eneste empire-navnet konstitusjonsvakten for parallelle identitetsmodeller tillater, og tabellen er **ikke** en sesjons- eller identitetsmodell.
 - `empire_entities.entity_tenant_id` har bevisst INGEN fremmednøkkel til `tenants` (avvik fra byggeordren): scope-FK-vakten krever `tenant_id` i alle nøkler mot en tabell med `tenant_id`-kolonne. Eksistens, virksomhetstype, medlemskap og eierforhold kontrolleres derfor av tjenesten ved hver innmelding, listing, utstedelse og verifisering.
 - Flagg: ingen endring i del b. Tjenesten konstrueres ikke av noen, så flagg av og på gir samme atferd; kun skjema, sikkerhetskopiens tabelliste (`empires`, `empire_entities`) og slettingsplanen har de nye, tomme tabellene.
 - Aktivering er ikke mulig i del b. Den hører til del c og er eierens beslutning (klasse D, forutsetningen i §6 gjelder fortsatt).
@@ -188,7 +189,7 @@ Det finnes ingen autoritativ risikoeskaleringskilde ennå; verifikatorens `risk_
 ### 9.5 Kjente grenser og NOT VERIFIED (del b)
 
 Kjente grenser:
-- Databasevaktene på `empire_grants` er konsistenssperrer, ikke signaturverifisering: en kompromittert runtime med fri SQL kan skrive egne rader, men ikke lage en gyldig signatur.
+- Databasevaktene på `empire_sessions` er konsistenssperrer, ikke signaturverifisering: en kompromittert runtime med fri SQL kan skrive egne rader, men ikke lage en gyldig signatur.
 - Tjenesten har ingen ratebegrensning og sender ingen varsler selv (del c): hvert avslått kall skriver 1-2 rader i hjemtenantens revisjonslogg, også fra kallere som ikke er eieren.
 - Nødbremsen, nedgradert enhetstillit og suspendert hjemmedlemskap har ingen epoke: de stopper bare så lenge de varer. Oppheves de før grantet utløper, virker det igjen (høyst 5 minutter). Skal grantene dø, kall `revokeGrants` (virker også under nødbremsen).
 - `list` krever verken step-up eller en bestemt autentiseringsstyrke utover det eierporten (`isOwner`) selv godtar (men betrodd enhet): den viser egne virksomheter med egnethet, nivå og restricted-finans-merke. Eksponeringen av den må vurderes i del c.

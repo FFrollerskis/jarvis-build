@@ -171,13 +171,13 @@ export function createReplayGuard(scopeDeps: PortScope): ReplayGuard {
     async consume(entry: ReplayEntry, nowMs: number): Promise<ReplayVerdict> {
       return withTenantTransaction(deps.pool, deps.home_tenant_id, async (client) => {
         const updated = await client.query(
-          `UPDATE empire_grants SET consumed_at = to_timestamp($5 / 1000.0)
+          `UPDATE empire_sessions SET consumed_at = to_timestamp($5 / 1000.0)
             WHERE tenant_id = $1 AND jti = $2 AND person_id = $3 AND session_grant_id = $4 AND consumed_at IS NULL AND revoked_at IS NULL`,
           [deps.home_tenant_id, entry.jti, presenter.person_id, presenter.session_grant_id, nowMs]
         );
         if (updated.rowCount === 1) return "fresh";
         const existing = await client.query<{ consumed_at: Date | null; revoked_at: Date | null }>(
-          "SELECT consumed_at, revoked_at FROM empire_grants WHERE tenant_id = $1 AND jti = $2 AND person_id = $3",
+          "SELECT consumed_at, revoked_at FROM empire_sessions WHERE tenant_id = $1 AND jti = $2 AND person_id = $3",
           [deps.home_tenant_id, entry.jti, presenter.person_id]
         );
         const row = existing.rows[0];
