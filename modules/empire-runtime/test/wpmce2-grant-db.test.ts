@@ -583,6 +583,31 @@ describe("MCE2 adversarielt", () => {
     expect((await grantRow(db, grant.jti))?.consumed_at).toBeNull();
   });
 
+  it("en tilbakekalt sesjon eller enhet som viser et grant gir sikkerhetshendelse; påstander tilskrives kun et ekte grant", async () => {
+    const revocations: Array<[string, (w: World) => Promise<unknown>]> = [
+      ["session_revoked", (w) => q("UPDATE session_grants SET revoked_at = now() WHERE grant_id = $1", [w.session.session_grant_id])],
+      ["device_revoked", (w) => q("UPDATE devices SET trust_state = 'revoked', revoked_at = now() WHERE device_id = $1", [w.device])]
+    ];
+    for (const [reason, revoke] of revocations) {
+      const w = await world("vist-etter-tilbakekall");
+      const grant = await w.issue();
+      await revoke(w);
+      const outcome = await denied(w, grant, reason);
+      expect(outcome.ok === false && outcome.security_event, reason).toEqual({ kind: "revoked_credential_used", reason, claims_verified: true, jti: grant.jti, user_id: w.owner, empire_id: grant.empire_id });
+      const forged = await denied(w, { ...grant, tier: "T3" }, reason);
+      expect(forged.ok === false && forged.security_event, reason).toEqual({ kind: "revoked_credential_used", reason, claims_verified: false });
+      // Søppel er ikke «å vise et grant»: avslaget står, uten hendelse.
+      const garbage = await w.service.navigate(w.caller, { grant: { noe: "annet" }, proof: w.proofFor(grant) });
+      expect(garbage, reason).toEqual({ ok: false, reason });
+      const events = await auditRows(db, w.home, "empire.security_event");
+      expect(events.map((row) => [row.action, row.reason, row.payload["jti"]]), reason).toEqual([
+        ["revoked_credential_used", reason, grant.jti],
+        ["revoked_credential_used", reason, undefined]
+      ]);
+      expect((await grantRow(db, grant.jti))?.consumed_at).toBeNull();
+    }
+  });
+
   it("utløpt og fremtidig nektes med forskjøvet klokke; en gammel tjenesteinstans sine grants avvises", async () => {
     const w = await world("tid");
     const grant = await w.issue();
@@ -790,6 +815,20 @@ describe("MCE2 kontroller som holder alene", () => {
     expect(outcome.ok === false && outcome.security_event).toMatchObject({ kind: "revoked_credential_used", claims_verified: true, jti: issued.grant.jti });
     expect((await grantRow(db, issued.grant.jti))?.consumed_at).toBeNull();
     expect((await auditRows(db, w.home, "empire.security_event")).map((r) => r.action)).toEqual(["revoked_credential_used"]);
+  });
+
+  it("et sesjonsgrant som tilbakekalles idet grantet forbrukes: rotasjonen gir verken oversikt eller grant, og hendelsen føres", async () => {
+    const w = await world("sesjon-forbruk");
+    const { hook, service, arm } = hookedService(w, "SET consumed_at", 1, () => q("UPDATE session_grants SET revoked_at = now() WHERE grant_id = $1", [w.session.session_grant_id]));
+    const issued = await service.issueGrant(w.caller, { entity_ids: w.entities });
+    if (!issued.ok) throw new Error(issued.reason);
+    arm();
+    const outcome = await w.navigate(issued.grant, { service });
+    expect(hook.fired()).toBe(true);
+    expect(reasonOf(outcome)).toBe("session_revoked");
+    expect(outcome.ok === false && outcome.security_event).toMatchObject({ kind: "revoked_credential_used", claims_verified: true, jti: issued.grant.jti });
+    expect((await grantRow(db, issued.grant.jti))?.consumed_at).not.toBeNull();
+    expect((await q("SELECT count(*)::int AS n FROM empire_grants WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(1);
   });
 
   it("en uventet databasefeil er et avslag uten detaljer: ingen kast, ingenting utstedt, og feilteksten logges ikke", async () => {

@@ -4,6 +4,7 @@ import {
   EMPIRE_GRANT_MAX_ENTITIES,
   EMPIRE_GRANT_MAX_TTL_MS,
   EMPIRE_GRANT_SCHEMA_VERSION,
+  EmpireGrantSchema,
   IdentifierSchema,
   JtiSchema,
   canonicalizeEntities,
@@ -31,7 +32,7 @@ import {
   type EmpireServiceDeps
 } from "./grant-context.ts";
 import { entityDenial, grantRole, hasRestrictedFinance, readEntityFacts } from "./grant-eligibility.ts";
-import { createEpochSource, createGrantEntitySource, createGrantVerifier, createIssuerKey, createReplayGuard, type DenialCause } from "./grant-ports.ts";
+import { createEpochSource, createGrantEntitySource, createGrantVerifier, createIssuerKey, createReplayGuard, type DenialCause, type IssuerKey } from "./grant-ports.ts";
 import { requirePresenter, type Presenter, type PresenterRequirements } from "./grant-presenter.ts";
 import { readTierView, reconcileTier, type TierView } from "./store.ts";
 
@@ -134,6 +135,21 @@ const notice = (event: EmpireSecurityEvent): EmpireSecurityNotice => ({
   ...(event.claims_verified && event.user_id !== undefined ? { user_id: event.user_id } : {}),
   ...(event.claims_verified && event.empire_id !== undefined ? { empire_id: event.empire_id } : {})
 });
+
+/**
+ * Et tilbakekalt sesjonsgrant eller en tilbakekalt enhet som viser et grant: samme sikkerhetshendelse som verifikatoren gir når tilbakekallet skjer midt i en navigasjon. Grantets påstander tilskrives kun med gyldig
+ * utstedersignatur; noe som ikke er et grant gir ingen hendelse.
+ */
+function revokedUse(issuer: IssuerKey, grant: unknown, reason: "session_revoked" | "device_revoked"): EmpireSecurityEvent | undefined {
+  // Billig størrelsesgrense før skjemaet (som i verifikatoren): skjemaet leser hvert element selv om listen er for lang.
+  const entities = typeof grant === "object" && grant !== null ? (grant as { entities?: unknown }).entities : undefined;
+  if (Array.isArray(entities) && entities.length > EMPIRE_GRANT_MAX_ENTITIES) return undefined;
+  const parsed = EmpireGrantSchema.safeParse(grant);
+  if (!parsed.success) return undefined;
+  const { signature, ...payload } = parsed.data;
+  if (!issuer.verify(empireGrantSigningBytes(payload), signature)) return { kind: "revoked_credential_used", reason, claims_verified: false };
+  return { kind: "revoked_credential_used", reason, claims_verified: true, jti: payload.jti, user_id: payload.user_id, empire_id: payload.empire_id, grant_session_id: payload.session_id, grant_device_key_id: payload.device_key_id };
+}
 
 /** `task_id` lagres og revideres kun når den er en identifikator (aldri fritekst); en annen verdi avvises før noe gjøres. */
 const validTaskId = (caller: EmpireCaller): boolean => caller.task_id === undefined || IdentifierSchema.safeParse(caller.task_id).success;
@@ -333,39 +349,48 @@ export function createEmpireService(deps: EmpireServiceDeps): EmpireService {
 
     navigate: (caller: EmpireCaller, input: { readonly grant: unknown; readonly proof: unknown }) =>
       guarded<NavigateOutcome>(caller, EMPIRE_GRANT_AUDIT_TYPES.navigation_denied, "navigate", async (state) => {
-        const presenter = (state.presenter = await requirePresenter(deps, caller, CHANGE_REQUIREMENTS, now()));
-        const scope = { deps, presenter, cause: state.cause, taskId: caller.task_id };
-        const verification = await verifyEmpireGrant(input.grant, {
-          now_ms: now(),
-          // Presentatøren kommer fra transportens sesjon og enhetsrad, aldri fra grantet.
-          presenter: { session_id: presenter.session_grant_id, device_key_id: presenter.device_key_fingerprint, proof: input.proof as PossessionProof },
-          verifier: createGrantVerifier(issuer, presenter),
-          epochs: createEpochSource(scope),
-          entities: createGrantEntitySource(scope),
-          replay: createReplayGuard(scope)
-        });
-        if (!verification.ok) {
-          if (verification.security_event !== undefined) state.event = verification.security_event;
-          return deny(verification.reason);
+        try {
+          const presenter = (state.presenter = await requirePresenter(deps, caller, CHANGE_REQUIREMENTS, now()));
+          const scope = { deps, presenter, cause: state.cause, taskId: caller.task_id };
+          const verification = await verifyEmpireGrant(input.grant, {
+            now_ms: now(),
+            // Presentatøren kommer fra transportens sesjon og enhetsrad, aldri fra grantet.
+            presenter: { session_id: presenter.session_grant_id, device_key_id: presenter.device_key_fingerprint, proof: input.proof as PossessionProof },
+            verifier: createGrantVerifier(issuer, presenter),
+            epochs: createEpochSource(scope),
+            entities: createGrantEntitySource(scope),
+            replay: createReplayGuard(scope)
+          });
+          if (!verification.ok) {
+            if (verification.security_event !== undefined) state.event = verification.security_event;
+            return deny(verification.reason);
+          }
+          // Rotasjon: hele kontrollen kjøres på nytt (kallerens tilstand og hver virksomhet) før et nytt grant gis. Feiler den, gis verken oversikt eller grant; det brukte grantet forblir brukt.
+          state.cause = {};
+          const fresh = (state.presenter = await requirePresenter(deps, caller, CHANGE_REQUIREMENTS, now()));
+          const rotated = await issueCore(fresh, verification.proof.entities.map((entity) => entity.entity_id), caller.task_id, state.cause, verification.proof.epochs.empire_epoch);
+          await withTenantTransaction(deps.pool, home, (client) =>
+            auditEmpire(client, deps, subjectOf(caller, fresh), {
+              type: EMPIRE_GRANT_AUDIT_TYPES.navigated,
+              decision: "ALLOW",
+              reason: "verified",
+              action: "navigate",
+              payload: { jti: verification.proof.jti, rotated_jti: rotated.grant.jti, empire_id: verification.proof.empire_id, tier: verification.proof.tier }
+            })
+          );
+          return {
+            ok: true,
+            overview: { empire_id: rotated.grant.empire_id, tier: rotated.grant.tier, entities: rotated.evaluated },
+            grant: rotated.grant
+          };
+        } catch (err) {
+          // Verifikatoren fører sin egen hendelse; tilbakekall som stoppes før eller etter den, føres her.
+          if (state.event === undefined && err instanceof EmpireDenied && (err.reason === "session_revoked" || err.reason === "device_revoked")) {
+            const event = revokedUse(issuer, input.grant, err.reason);
+            if (event !== undefined) state.event = event;
+          }
+          throw err;
         }
-        // Rotasjon: hele kontrollen kjøres på nytt (kallerens tilstand og hver virksomhet) før et nytt grant gis. Feiler den, gis verken oversikt eller grant; det brukte grantet forblir brukt.
-        state.cause = {};
-        const fresh = (state.presenter = await requirePresenter(deps, caller, CHANGE_REQUIREMENTS, now()));
-        const rotated = await issueCore(fresh, verification.proof.entities.map((entity) => entity.entity_id), caller.task_id, state.cause, verification.proof.epochs.empire_epoch);
-        await withTenantTransaction(deps.pool, home, (client) =>
-          auditEmpire(client, deps, subjectOf(caller, fresh), {
-            type: EMPIRE_GRANT_AUDIT_TYPES.navigated,
-            decision: "ALLOW",
-            reason: "verified",
-            action: "navigate",
-            payload: { jti: verification.proof.jti, rotated_jti: rotated.grant.jti, empire_id: verification.proof.empire_id, tier: verification.proof.tier }
-          })
-        );
-        return {
-          ok: true,
-          overview: { empire_id: rotated.grant.empire_id, tier: rotated.grant.tier, entities: rotated.evaluated },
-          grant: rotated.grant
-        };
       }),
 
     revokeGrants: (caller: EmpireCaller, input: { readonly jti?: unknown } = {}) =>
