@@ -14,8 +14,9 @@ const PINNED = {
   // WP-WIRE1a: policy_decisions leses nå av Autoritet-senteret (bak JARVIS_CONTROL_POLICY_JOURNAL): 40 -> 39.
   // WP-CI1b: utboksfilen er nå nådd fra kjørende kode, så de to `event_consumer_cursors`-unntakene er foreldet: 39 -> 37. Vakten er filgranulær: markørfunksjonene har fortsatt ingen kaller i drift.
   // WP-MCE2: de tre empire-tabellene har skriver og leser først når del c kobler tjenesten: 37 -> 43.
+  // WP-MCE2 (navnebytte): grant-registeret `empire_grants` heter `empire_sessions` (konstitusjonsvakten for identitetsmodeller). Samme 43 sider, kun navnet i fingeravtrykket.
   waivedSides: 43,
-  digest: "2a64af3a979369251e0f0faaebf5dda4711ed09e7a0fa7668d3910160050bb10"
+  digest: "9555ea3440793e15fc46da94d471f1437fd4815f7c9962a42fa1e884390bca75"
 };
 
 const register = readConfig<TableRegister>("tables.json");
