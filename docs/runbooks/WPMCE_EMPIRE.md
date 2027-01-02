@@ -1,8 +1,8 @@
-# WP-MCE1: sikkerhetsnivå per virksomhet (T1-T4)
+# WP-MCE: sikkerhetsnivå per virksomhet (T1-T4) og eierens empire
 
 **Status: BYGGET OG TESTET I SANDKASSEN, DORMANT BAK `JARVIS_EMPIRE` (AV som standard). IKKE KJØRT MOT NAS-en, IKKE DEPLOYET, INGENTING ER `VERIFIED`.**
-Dette er Empire **del a**. Del b (EmpireGrant-utstedelse) og del c (navigasjonsruter) er ikke bygget. Kjernen (`modules/empire`: gulvalgebra, grant-kontrakt, tripwires) er beskrevet i `WPMCE0_EMPIRE_CORE.md` og er ikke endret.
-Migrasjon: **191** (`modules/core/src/db/migrations/191_entity_security_tiers.sql`), forover-only. Ingen ny leverandør, SDK eller hemmelighet.
+Dette er Empire **del a** (nivåregisteret, §1-8, migrasjon 191) og **del b** (eierens empire og EmpireGrant-tjenesten, §9, migrasjon 192). Del b har **ingen kjørende sammensetning**: ingen rute, CLI eller oppstartskode konstruerer tjenesten. Del c (navigasjonsruter) er ikke bygget. Kjernen (`modules/empire`: gulvalgebra, grant-kontrakt, tripwires) er beskrevet i `WPMCE0_EMPIRE_CORE.md`.
+Migrasjoner: **191** og **192** (`modules/core/src/db/migrations/`), forover-only. Ingen ny leverandør, SDK eller hemmelighet.
 
 ## 1. Hva dette gir (og ikke gir)
 
@@ -13,7 +13,7 @@ Hver virksomhet (tenant med organisasjonsprofil) får ett lagret sikkerhetsnivå
 - senkes aldri automatisk: faller gulvet, blir nivået stående til eieren selv senker det;
 - endres av eieren (opp eller ned) KUN som klasse D med signert godkjenning.
 
-Nivået **håndhever ingenting ennå** utover seg selv: ingen annen funksjon leser det for å nekte noe. Det er et register (og senere grunnlaget for EmpireGrant i del b). `organizations.security_tier` (Company Lock; kolonnen fra migrasjon 160, det lukkede vokabularet fra 168) er en annen, uavhengig kolonne og røres ikke.
+Nivået **håndhever ingenting ennå** utover seg selv: ingen rute leser det for å nekte noe. Det er et register og grunnlaget for EmpireGrant (del b, §9, ikke koblet). `organizations.security_tier` (Company Lock; kolonnen fra migrasjon 160, det lukkede vokabularet fra 168) er en annen, uavhengig kolonne og røres ikke.
 
 ## 2. Koblet / ikke koblet
 
@@ -26,8 +26,9 @@ Nivået **håndhever ingenting ennå** utover seg selv: ingen annen funksjon les
 | CLI `ops/nas/empire-tier.sh` (status, avstem) | koblet | `apps/api/src/empire-tier-cli.ts`, `empire-tier-main.ts` |
 | Avstemming etter tilkoblingsendring (`connections-main.ts ... --confirm`) | koblet (kun denne veien) | `apps/api/src/connections-main.ts` |
 | Avstemming ved tilkobling gjennom andre veier (OAuth-callback, dashbord, legacy env) | **IKKE** koblet: fanges ved neste lesing/verifikasjon/CLI | - |
-| `EntityStateSource` for grant-verifikasjon | bygget, **ingen produsent kaller den** (del b) | `modules/empire-runtime/src/state-source.ts` |
-| EmpireGrant, navigasjon, aggregat-cache | **IKKE** bygget | del b/c, MCE3 |
+| `EntityStateSource` for grant-verifikasjon | bygget, brukt av grant-portene i §9 (som selv ikke er koblet) | `modules/empire-runtime/src/state-source.ts` |
+| EmpireGrant, sammensetning, porter | bygget, **ikke koblet** (§9) | `modules/empire-runtime/src/` |
+| Navigasjonsruter, aggregat-cache | **IKKE** bygget | del c, MCE3 |
 | Planlagt jobb | **ingen** (bevisst) | - |
 
 ## 3. Kilde -> signal
@@ -135,3 +136,65 @@ NOT VERIFIED:
 `wpmce1-flow.test.ts` starter `main.ts` og CLI-ene som egne prosesser mot ekte Postgres (flagg PÅ og AV).
 
 Systemvaktene (`modules/system/test/guard`) går i standard-suiten. Systemflytene (`pnpm test:system`, se `SYSTEM_FLOWS.md`) har flagget PÅ i full-profilen (`infra/local/profiles/full.env`) og prøver rutene kryss-tenant (XX-03) og tilbakerulling (XX-04).
+
+## 9. Del b: eierens empire og EmpireGrant (WP-MCE2, bygget, ikke koblet)
+
+### 9.1 Hva det er (og ikke er)
+
+Eieren setter sammen et **empire** av egne virksomheter (historikkrader i hjemtenanten) og kan få et **EmpireGrant**: et kortlevd (høyst 5 minutter), engangs **navigasjonsbevis** over et sett virksomheter på **samme nivå**. Grantet er **aldri** en identitet, verktøy-, database- eller sesjonsautorisasjon; arbeid i en virksomhet krever fortsatt org-switch med egen sesjon (MC-3), og restricted finans krever fortsatt step-up der. Tjenesten er `createEmpireService` (`modules/empire-runtime/src/empire-service.ts`): `addEntity`, `removeEntity`, `list`, `issueGrant`, `navigate`, `revokeGrants`.
+
+| Operasjon | Nødbrems av | Signert sesjonsgrant på eierkanal | Betrodd enhet |
+|---|---|---|---|
+| `addEntity`, `removeEntity`, `issueGrant`, `navigate` | kreves | kreves | kreves |
+| `list` | nei | nei | kreves |
+| `revokeGrants` (innstramming) | nei | nei | nei |
+
+Alle krever i tillegg: kallerens sesjon i **hjemtenanten**, eksisterende, ikke tilbakekalt, ikke utløpt sesjonsgrant som stemmer med person, enhet og samtale; eier (portens `isOwner`, vurdert med radens kanal og styrke); enhet som er personens, ikke tilbakekalt og med uendret nøkkel; brukbart hjemmedlemskap. Alt leses på nytt fra databasen; klientens identitet brukes bare til sammenligning. **Del c må uansett autentisere med `SessionGrantService.verify` først** (enhetstillit-porten, Company Lock, kanalbinding, org-binding); tjenesten er et ekstra, smalere nyoppslag og erstatter aldri verify.
+
+### 9.2 Regler for sammensetning og utstedelse
+
+- Kun virksomheter med brukbart medlemskap (status og gyldighetsvindu), organisasjonsprofil, `ownership_relation = owner_controlled` og livssyklus `active` kan inngå; høyst 64. `JARVIS_OWNER_EXTRA_TENANTS` er aldri en kilde til medlemskap.
+- Uten brukbart medlemskap leses **ingenting annet** fra virksomheten; uten profil/eierskap leses verken nivå eller inventar.
+- Utstedelse: alle oppgitte virksomheter må være med i empiren; ingen stille filtrering (ett avslag gir ingen grant); nivået avstemmes; **T4 aldri**, ulike nivåer aldri.
+- Epokene leses **før** virksomhetene vurderes: alt som endres etterpå gjør grantet foreldet ved neste verifikasjon.
+- Grantet bindes til sesjonsgrantets `grant_id` (ikke samtalesesjonen) og enhetsnøkkelens avtrykk, og lever aldri lenger enn sesjonsgrantet.
+- `navigate`: verifisering (signatur, besittelsesbevis, epoker, tilstand, engangsforbruk) og deretter en **ny full kontroll** før oversikt og et rotert grant gis. Feiler den, gis ingen av delene; det brukte grantet forblir brukt.
+- Utstedernøkkelen er en prosessflyktig Ed25519-nøkkel (aldri lagret, logget, eksportert eller i miljøet). Omstart ugyldiggjør alle grants (de lever høyst 5 minutter); et ekte grant fra før en omstart meldes da som ugyldig signatur (kjent grense).
+- Avslag gis med en intern årsakskode og revideres i hjemtenanten (`empire.*`); mistenkt forfalskning, tyveri og gjenbruk gir i tillegg en `security_event`. **Årsaken og hendelsen skal aldri til klienten** (del c) og varsling må kobles der. Ratebegrensning mangler (del c).
+
+### 9.3 Kilde -> signal (det som gjør et utstedt grant ugyldig med en gang)
+
+| Autoritativ kilde | Epoke eller sjekk | Hendelser som slår ut ved neste `navigate` |
+|---|---|---|
+| `person_tenants.membership_epoch` og medlemsstatus/vindu | medlemskapsepoke + medlemskapssjekk | rolle, grenser, suspensjon, tilbakekall, utløp |
+| `entity_security_tiers.tier_epoch` (etter avstemming) | tierepoke | eierens endring og tvungen heving (ny kapabilitet) |
+| nyeste `authority_policies.version` + nyeste `org_lock_policies.version` | policyepoke | ny authority- eller låsepolicy |
+| `empires.composition_epoch` + antall `org_lifecycle_events` | empireepoke | virksomhet lagt til eller fjernet, suspensjon og gjenåpning |
+| `organizations.ownership_relation` / `lifecycle_state` | entitetstilstand | ekstern eller ikke aktiv virksomhet |
+| `devices` og `session_grants` (hjemtenanten) | tilbakekallsflagg og presentatør | enhet tilbakekalt/nedgradert/rotert, sesjon tilbakekalt/utløpt |
+| nødbremsen | presentatør | aktiv brems nekter alt unntatt `list` og `revokeGrants` |
+
+Det finnes ingen autoritativ risikoeskaleringskilde ennå; verifikatorens `risk_void_before_ms` er derfor alltid tom (aldri et påfunnet tidspunkt).
+
+### 9.4 Lagring, flagg, aktivering og rollback
+
+- Migrasjon 192: `empires`, `empire_entities`, `empire_grants` (ORG_OWNED, RLS FORCE) og `UNIQUE (tenant_id, grant_id)` på `session_grants`. Sammensetningen slettes aldri (historikk), `composition_epoch` økes av en trigger i samme transaksjon; `empire_grants` følger sesjonsgrantet og enheten ved opprydding.
+- Flagg: ingen endring i del b. Tjenesten konstrueres ikke av noen, så flagg av og på gir samme atferd; kun skjema, sikkerhetskopiens tabelliste (`empires`, `empire_entities`) og slettingsplanen har de nye, tomme tabellene.
+- Aktivering er ikke mulig i del b. Den hører til del c og er eierens beslutning (klasse D, forutsetningen i §6 gjelder fortsatt).
+- Rollback: flagg av (ingenting å rulle tilbake i atferd); skjemaet er forover-only og kan stå.
+
+### 9.5 Kjente grenser og NOT VERIFIED (del b)
+
+Kjente grenser:
+- Et grant utstedt samtidig med at en virksomhet fjernes kan bære virksomheten, men faller ved første verifikasjon (den er ikke lenger i empiren).
+- Databasevaktene på `empire_grants` er konsistenssperrer, ikke signaturverifisering: en kompromittert runtime med fri SQL kan skrive egne rader, men ikke lage en gyldig signatur.
+- Tjenesten har ingen ratebegrensning og sender ingen varsler selv (del c).
+
+NOT VERIFIED:
+- Ingen flyt gjennom `main.ts` (ingen ruter i del b): alt er testet mot ekte Postgres direkte mot tjenesten og portene.
+- Ingen produksjonsimplementasjon av `EmpireAuthority` (eierautoritet, step-up, nødbrems); testene bruker de samme funksjonene som produksjonen skal kobles til.
+- Ingen klient signerer besittelsesbevis ennå (testenhetens nøkkel er brukt); ytelse og samtidighet utover engangsforbruket er ikke målt.
+
+### 9.6 Tester (del b)
+
+`pnpm exec vitest run --maxWorkers=2 modules/empire-runtime/test modules/empire/test` (`wpmce2-schema-db`, `wpmce2-backup-restore`, `wpmce2-grant-db`, `wpmce2-ports-db`).
