@@ -171,6 +171,7 @@ describe("skjult tekst i variantvelgere og andre usynlige tegn", () => {
 
   it("emoji-sekvenser (flagg, tastetegn, familie, hudtone, tekstform) og Han-varianter står uendret", () => {
     const sequences: Array<[string, string]> = [
+      ["vanlige mellomrom", cps(0x61, 0xa0, 0x62, 0x1680, 0x63, 0x202f, 0x64, 0x3000, 0x65)],
       ["flagg (regionindikatorer)", cps(0x1f1f3, 0x1f1f4)],
       ["regnbueflagg", cps(0x1f3f3, 0xfe0f, 0x200d, 0x1f308)],
       ["piratflagg", cps(0x1f3f4, 0x200d, 0x2620, 0xfe0f)],
