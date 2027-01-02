@@ -250,8 +250,11 @@ const RELEASE_FORBIDDEN_IN_PROCESSES = ["release-writer", "release-cli", "releas
  * WP-EV8 del b: utføreren (`ops/release/`) startes KUN av eieren for hånd på verten. Ingen kode, compose-fil, workflow, cron-/systemd-fil eller rotfil utenfor mappen kan navngi den - dermed kan verken
  * api, worker eller en planlagt jobb starte en utrulling. Unntatt: selve mappen, dokumentasjon (`docs/`, `.md`), programindeksen (`config/program/`), tester og denne vakten. Kun skjerpe.
  */
-const EXECUTOR_REFERENCE = /ops[\\/]+release\b|release-exec|(?:\.{1,2}[\\/])+release[\\/]lib[\\/]/;
+const EXECUTOR_REFERENCE = /ops[\\/]+release\b|release-exec|(?:\.{1,2}[\\/])+release[\\/]lib[\\/]|release[\\/]+lib[\\/]+(?:compose-guard|docker|engine|exec|git|migration-scan|register|state)\.mjs/;
 const EXECUTOR_EXEMPT = /^(?:ops\/release\/|config\/program\/|ops\/security\/check-containment\.mjs$)|\.mdx?$/;
+/** Stier satt sammen av biter (`"ops/" + "release"`, `join(root, "ops", "release")`) leses også som én sti. Mønstrene prøves på BÅDE råteksten og den sammensatte: kun skjerping. */
+const joinPieces = (text) => text.replace(/["'`]\s*\+\s*["'`]/g, "").replace(/["'`]\s*,\s*["'`]/g, "/");
+const asWritten = (text) => [text, joinPieces(text)];
 const HASH_COMMENT_FILE = /\.(?:sh|bash|ps1|ya?ml|service|timer|cron|conf|toml|ini|env)$|(?:^|\/)(?:[^/]*[.])?(?:Dockerfile|Containerfile|crontab)$/i;
 const stripHashComments = (text) => text.split("\n").filter((line) => !line.trim().startsWith("#")).join("\n");
 
@@ -261,20 +264,20 @@ export function checkReleasePlane(files) {
   const cli = importOf("release-cli");
   for (const [label, raw] of Object.entries(files)) {
     if (!RELEASE_SOURCE.test(label) || TEST_PATH.test(label)) continue;
-    const src = codeOnly(raw);
-    if (!RELEASE_WRITER_IMPORTERS.includes(label) && writer.test(src)) violations.push(`${label}: imports the release register writer (only ${RELEASE_WRITER_IMPORTERS[0]} may)`);
-    if (!RELEASE_CLI_IMPORTERS.includes(label) && cli.test(src)) violations.push(`${label}: imports the release CLI (only ${RELEASE_CLI_IMPORTERS[0]} may)`);
+    const sources = asWritten(codeOnly(raw));
+    if (!RELEASE_WRITER_IMPORTERS.includes(label) && sources.some((src) => writer.test(src))) violations.push(`${label}: imports the release register writer (only ${RELEASE_WRITER_IMPORTERS[0]} may)`);
+    if (!RELEASE_CLI_IMPORTERS.includes(label) && sources.some((src) => cli.test(src))) violations.push(`${label}: imports the release CLI (only ${RELEASE_CLI_IMPORTERS[0]} may)`);
   }
   for (const label of ["apps/api/src/main.ts", "apps/api/src/worker-main.ts", "apps/api/src/server.ts"]) {
-    const src = codeOnly(files[label] ?? "");
+    const sources = asWritten(codeOnly(files[label] ?? ""));
     for (const forbidden of RELEASE_FORBIDDEN_IN_PROCESSES) {
-      if (src.includes(forbidden)) violations.push(`${label}: references '${forbidden}' (release writing/execution stays out of the api and worker processes)`);
+      if (sources.some((src) => src.includes(forbidden))) violations.push(`${label}: references '${forbidden}' (release writing/execution stays out of the api and worker processes)`);
     }
   }
   for (const [label, raw] of Object.entries(files)) {
     if (EXECUTOR_EXEMPT.test(label) || TEST_PATH.test(label)) continue;
-    const src = HASH_COMMENT_FILE.test(label) ? stripHashComments(raw) : codeOnly(raw);
-    if (EXECUTOR_REFERENCE.test(src)) violations.push(`${label}: references the release executor (ops/release is run by the owner by hand, never wired into code, compose, workflows or scheduled jobs)`);
+    const sources = asWritten(HASH_COMMENT_FILE.test(label) ? stripHashComments(raw) : codeOnly(raw));
+    if (sources.some((src) => EXECUTOR_REFERENCE.test(src))) violations.push(`${label}: references the release executor (ops/release is run by the owner by hand, never wired into code, compose, workflows or scheduled jobs)`);
   }
   return violations;
 }

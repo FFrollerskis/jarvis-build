@@ -646,6 +646,30 @@ describe("utgivelsesutføreren (WP-EV8 del b) startes kun av eieren for hånd: i
     }
   });
 
+  it("avviser også stier satt sammen av biter (join/resolve-argumenter, strengkonkatenering, liste, working-directory)", () => {
+    for (const [label, text] of [
+      ["apps/api/src/x.ts", 'await import(join(root, "ops", "release", "lib", "engine.mjs"));'],
+      ["apps/worker/src/x.ts", 'await import("../../../ops/" + "release/lib/engine.mjs");'],
+      ["modules/executive/src/x.ts", 'spawn("sh", [join(root, "ops", "release", "release-" + "exec.sh"), "deploy"]);'],
+      ["modules/executive/src/y.ts", "const engine = resolve(base,\n  'ops',\n  'release');"],
+      ["modules/executive/src/z.ts", 'const dir = ["ops", "release"].join("/");'],
+      [".github/workflows/x.yml", "      - run: node release/lib/engine.mjs\n        working-directory: ops"],
+      ["ops/nas/cron.sh", 'cd "$ROOT/ops" && node release/lib/state.mjs']
+    ]) {
+      expect(checkReleasePlane({ [label]: text }).join("\n"), label).toContain(`${label}: references the release executor`);
+    }
+  });
+
+  it("oppdelte navn kan heller ikke nå skriveren, CLI-en eller api-/worker-prosessene", () => {
+    for (const [label, text] of [
+      ["modules/executive/src/w.ts", 'await import("../../self-modification/src/evolution/release-" + "writer.ts");'],
+      ["apps/api/src/tools.ts", 'await import("./release-" + "cli.ts");'],
+      ["apps/api/src/main.ts", 'await import("./release-" + "main.ts");']
+    ]) {
+      expect(checkReleasePlane({ [label]: text }).length, label).toBeGreaterThan(0);
+    }
+  });
+
   it("godtar utførerens egen mappe, dokumentasjon, programindeksen, tester, kommentarer og andre «release»-ord", () => {
     expect(
       checkReleasePlane({
