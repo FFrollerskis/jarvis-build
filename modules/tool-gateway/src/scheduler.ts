@@ -183,7 +183,12 @@ export class DailyScheduler {
    * WP-SECFIX4b: `{ skipped: "kill_switch_unreadable" }` (bremsen kunne ikke leses) avslutter dagen på samme måte, men med egen markør.
    */
   start(deliver: (run: ScheduledRun) => Promise<void | ScheduledSkip>, intervalMs = 60_000, heartbeatMs = 60_000): NodeJS.Timeout {
-    startObserver?.(this.jobName);
+    // WP-WIRE1b: observatøren er kun opplysende; en feil i den stopper aldri jobben.
+    try {
+      startObserver?.(this.jobName);
+    } catch (err) {
+      console.error(JSON.stringify({ msg: "daily_scheduler_observer_failed", job_name: this.jobName, error: redactForLog(err instanceof Error ? err.message : String(err), 200) }));
+    }
     const timer = setInterval(() => void (async () => {
       const run = await this.claimTodayRun();
       if (run !== null) {

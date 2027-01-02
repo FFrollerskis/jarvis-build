@@ -122,6 +122,24 @@ describe("kostnadshopp fra cost_events", () => {
     for (let i = 0; i < 30; i += 1) await cost(OWN, 1, 2_000);
     expect(await keys()).toEqual([`spend_anomaly:ai_cost:${utcDay(1)}`]);
   });
+
+  it("døgnene er UTC: en kostnad 23:30 UTC hører til det døgnet, og døgnet regnes først som fullført etter midnatt UTC", async () => {
+    for (let day = 2; day <= 26; day += 1) await cost(OWN, day, 1_000);
+    await admin.query("INSERT INTO cost_events (tenant_id, kind, amount_ore, currency, at) VALUES ($1, 'model:test', 50000, 'NOK', $2)", [OWN, `${utcDay(1)}T23:30:00Z`]);
+    expect(await source().candidates("business", Date.parse(`${utcDay(1)}T23:30:00Z`))).toEqual([]);
+    const afterMidnight = await source().candidates("business", Date.parse(`${utcDay(0)}T00:30:00Z`));
+    expect(afterMidnight.map((candidate) => candidate.detection_key)).toEqual([`spend_anomaly:ai_cost:${utcDay(1)}`]);
+  });
+
+  it("en serie som slutter for tre døgn siden er for gammel; slutter den for to døgn siden, vurderes den", async () => {
+    for (let day = 4; day <= 28; day += 1) await cost(OWN, day, 1_000);
+    await cost(OWN, 3, 50_000);
+    expect(await keys()).toEqual([]);
+    await admin.query("DELETE FROM cost_events");
+    for (let day = 3; day <= 27; day += 1) await cost(OWN, day, 1_000);
+    await cost(OWN, 2, 50_000);
+    expect(await keys()).toEqual([`spend_anomaly:ai_cost:${utcDay(2)}`]);
+  });
 });
 
 describe("stilnede jobber fra scheduler_state", () => {
@@ -171,6 +189,13 @@ describe("stilnede jobber fra scheduler_state", () => {
     await completed("jobb-b", 1);
     expect(await keys()).toEqual([]);
     expect(await keys([])).toEqual([]);
+  });
+
+  it("forsøket telles på sveipets egen kalender (norsk tid), også når døgnet har skiftet i Norge, men ikke i UTC", async () => {
+    await admin.query("INSERT INTO scheduler_state (job_name, run_date, claimed_by, completed_at) VALUES ('jobb-a', $1, 'seed', $2)", [utcDay(6), `${utcDay(6)}T05:00:00Z`]);
+    await admin.query("INSERT INTO scheduler_state (job_name, run_date, claimed_by, attempts) VALUES ('jobb-a', $1, 'seed', 4)", [utcDay(1)]);
+    const candidates = await source().candidates("business", Date.parse(`${utcDay(1)}T23:30:00Z`));
+    expect(candidates.map((candidate) => candidate.detection_key.split("@")[0])).toEqual(["job_stale:jobb-a"]);
   });
 });
 
@@ -254,6 +279,27 @@ describe("sveipets avvikssteg", () => {
     expect(delivered.filter((m) => m.includes("AI-bruken"))).toHaveLength(1);
     expect(delivered.filter((m) => m.includes("min-lokke"))).toHaveLength(1);
     expect(auto.mock.calls.map((c) => c[0])).toEqual([ORG]);
+  });
+
+  it("kun-avvik-steget sender verken tak- eller hengende-handling-varsler for tenanten; det fulle eiersteget gjør det", async () => {
+    await engine.evaluateCandidate(OWN, "business", { domain: "pipeline", detection_key: "hengende:1", priority: "normal", reason: "Hengende sak" }, NOW);
+    await admin.query(
+      "UPDATE situations SET stage = 'act', act_idempotency_key = 'w1ba-claim', act_operation_fingerprint = 'w1ba-fp', act_notify_message = 'x', act_claimed_at = now() - interval '1 day', last_notified_at = NULL, inform_message = NULL WHERE tenant_id = $1",
+      [OWN]
+    );
+    const tools = gateway();
+    const binding = new SituationEngine(app, new DomainPauseRegistry(), { owner_person_id: OWNER }, { definitionLookup: (tool, action) => tools.get(tool, action) });
+    await binding.setAutonomyPolicy(OWN, "business", { domain: "pipeline", tool_id: "telegram", action: "notify", parameters: { message: "x" } }, OWNER);
+    await admin.query("UPDATE situation_autonomy_policies SET cap_reached_at = now(), acts_window_start = date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' WHERE tenant_id = $1", [OWN]);
+
+    const anomalyOnly = await sweep(withAnomalies());
+    expect(delivered).toEqual([]);
+    expect(anomalyOnly[OWN]?.delivery).not.toHaveProperty("cap_notices");
+    expect(anomalyOnly[OWN]?.delivery).not.toHaveProperty("stuck_notices");
+
+    const full = await sweep({ ownerTenant: OWN, ...withAnomalies() });
+    expect(full[OWN]?.delivery).toMatchObject({ cap_notices: 1, stuck_notices: 1 });
+    await admin.query("DELETE FROM situation_autonomy_policies");
   });
 
   it("domenepause gjelder avvikene", async () => {
