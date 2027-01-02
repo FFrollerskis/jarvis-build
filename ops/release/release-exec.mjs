@@ -181,7 +181,9 @@ export async function main(argv, options = {}) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const controller = new AbortController();
-  for (const signal of ["SIGINT", "SIGTERM"]) {
+  // SIGHUP: en brutt SSH-økt mot verten skal fullføre trygt (rulle tilbake), ikke drepe utføreren midt i byttet. Skrivefeil mot en borte terminal ignoreres.
+  for (const stream of [process.stdout, process.stderr]) stream.on("error", () => undefined);
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     process.on(signal, () => {
       if (!controller.signal.aborted) {
         console.error("avbrytes: fullfører trygt (ruller tilbake hvis noe er byttet) ...");

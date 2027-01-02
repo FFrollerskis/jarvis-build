@@ -273,6 +273,29 @@ describe.skipIf(process.platform === "win32")("release-exec: feil midt i byttet 
     expect(world.docker().register.manifests.every((m) => m.health !== "unhealthy")).toBe(true);
   });
 
+  it("brutt terminal (SIGHUP) midt i byttet: utføreren dør ikke, den ruller tilbake", async () => {
+    const { world, release, lkgImages } = await ready();
+    world.inject({ sigint_parent_after: 1, parent_signal: "SIGHUP" });
+    const result = await deploy(world, release, "canary", APPLY);
+    expect(result.signal).toBeNull();
+    expect(result.code, result.all).toBe(5);
+    expectRolledBack(world, lkgImages, release);
+  });
+
+  it("en gammel engangscontainer (`compose run`) for en tjeneste ødelegger verken helsesjekk, utrulling eller rollback", async () => {
+    const { world, release, lkgImages } = await ready();
+    world.setDocker((state) => {
+      state.containers.api.push({ id: "e".repeat(64), image: `sha256:${"f".repeat(64)}`, status: "exited", health: "unhealthy", restarts: 0, oneoff: true, configFiles: "x/docker-compose.yml" });
+    });
+    // `up` i attrappen erstatter containerlisten, så en ny engangscontainer legges inn etter hvert bytte.
+    world.inject({ keep_oneoff: true });
+    const result = await deploy(world, release, "canary", APPLY);
+    expect(result.code, result.all).toBe(0);
+    const back = await world.run(["rollback", ...APPLY]);
+    expect(back.code, back.all).toBe(0);
+    expect(world.running()).toEqual(lkgImages);
+  });
+
   it("SIGINT under bygget: ingenting byttes", async () => {
     const { world, release, lkgImages } = await ready();
     const before = world.containerIds();

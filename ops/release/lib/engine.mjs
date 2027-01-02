@@ -188,14 +188,19 @@ export function createEngine(deps) {
     }
   }
 
+  /** Tjenestens containere uten engangskjøringer (`compose run`): de sier ingenting om tjenesten og må aldri forgifte helsesjekken. `null` = uleselig. */
+  async function containersOf(ctx, service) {
+    const list = [];
+    for (const id of await docker.containerIds(ctx, service)) {
+      const state_ = await docker.containerState(id);
+      if (state_ === null || !state_.oneoff) list.push(state_);
+    }
+    return list;
+  }
+
   async function runningStates(ctx, services) {
     const states = [];
-    for (const name of services) {
-      const ids = await docker.containerIds(ctx, name);
-      const list = [];
-      for (const id of ids) list.push(await docker.containerState(id));
-      states.push({ name, containers: list });
-    }
+    for (const name of services) states.push({ name, containers: await containersOf(ctx, name) });
     return states;
   }
 
@@ -323,13 +328,12 @@ export function createEngine(deps) {
       let ready = true;
       const restarts = [];
       for (const name of services) {
-        const ids = await docker.containerIds(ctx, name);
-        if (ids.length === 0) {
+        const containers = await containersOf(ctx, name);
+        if (containers.length === 0) {
           ready = false;
           last = `no_container:${name}`;
         }
-        for (const id of ids) {
-          const container = await docker.containerState(id);
+        for (const container of containers) {
           if (container === null) {
             ready = false;
             last = `no_state:${name}`;
@@ -409,16 +413,25 @@ export function createEngine(deps) {
     return missed;
   }
 
+  /** En journalfeil (full disk) må aldri hindre selve tilbakerullingen. */
+  function tryWriteJournal(write) {
+    try {
+      write();
+    } catch (error) {
+      warn(`advarsel: journalen kunne ikke skrives (${error?.code ?? "error"})`);
+    }
+  }
+
   async function rollbackAfterFailure(plan, journal, entry, error, confirm) {
     const code = typeof error?.code === "string" && /^[a-z_]{1,64}$/.test(error.code) ? error.code : "deploy_error";
     warn(`utrullingen feilet (${code}${error?.detail ? `: ${error.detail}` : ""}); ruller tilbake til ${short(plan.lkg.git_sha)}`);
-    journal("rolling_back", { code });
+    tryWriteJournal(() => journal("rolling_back", { code }));
     const reason = code === "aborted" ? "owner_decision" : "health_check_failed";
     const outcome = { releaseId: plan.releaseId, sha: plan.head, unhealthy: code !== "aborted", manifest: entry.manifest, reason, confirm };
     try {
       await restore({ lkg: plan.lkg, lkgDir: plan.lkgDir, config: plan.before.config, project: plan.project });
     } catch (failure) {
-      journal("rollback_failed", { code: failure?.code ?? "error" });
+      tryWriteJournal(() => journal("rollback_failed", { code: failure?.code ?? "error" }));
       warn(`ROLLBACK FEILET (${failure?.code ?? "error"}). Tjenestene må settes tilbake for hånd til ${plan.lkg.git_sha}:`);
       for (const name of plan.services.built) warn(`  docker image tag ${plan.lkg.images[name]} ${plan.services.image(name)}`);
       warn("  docker compose up -d --no-build (fra en utsjekk av LKG-commiten), og kjør deretter «rollback --apply» på nytt");
@@ -426,7 +439,7 @@ export function createEngine(deps) {
       return EXIT.rollbackFailed;
     }
     await recordOutcome(outcome);
-    journal("rolled_back", { code });
+    tryWriteJournal(() => journal("rolled_back", { code }));
     out(`rullet tilbake til ${plan.lkg.git_sha} (nøyaktig siste kjente gode image); utrullingen av ${short(plan.head)} er registrert som tilbakerullet`);
     return EXIT.rolledBack;
   }

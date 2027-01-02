@@ -16,8 +16,8 @@ export class DockerError extends Error {
 
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
 const CONTAINER_ID = /^[0-9a-f]{12,64}$/;
-/** Nøyaktig feltene helsevurderingen trenger, `|`-adskilt; til slutt hvilke compose-filer containeren ble laget med (en etikett, ikke hemmelig). */
-const STATE_FORMAT = '{{.Image}}|{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.RestartCount}}|{{.State.ExitCode}}|{{index .Config.Labels "com.docker.compose.project.config_files"}}';
+/** Nøyaktig feltene helsevurderingen trenger, `|`-adskilt; så compose sine etiketter for engangskjøring og hvilke compose-filer containeren ble laget med (ikke hemmelige). */
+const STATE_FORMAT = '{{.Image}}|{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.RestartCount}}|{{.State.ExitCode}}|{{index .Config.Labels "com.docker.compose.oneoff"}}|{{index .Config.Labels "com.docker.compose.project.config_files"}}';
 
 export function createDocker({ envFile, env = process.env, run = runProcess, binary = "docker" }) {
   const docker = async (args, options = {}) => {
@@ -66,10 +66,10 @@ export function createDocker({ envFile, env = process.env, run = runProcess, bin
     async containerState(id) {
       const result = await docker(["inspect", "--format", STATE_FORMAT, id]);
       if (result.code !== 0) return null;
-      const [image, status, health, restarts, exitCode, ...rest] = result.stdout.toString("utf8").trim().split("|");
+      const [image, status, health, restarts, exitCode, oneoff, ...rest] = result.stdout.toString("utf8").trim().split("|");
       if (!IMAGE_ID.test(image ?? "")) return null;
       const configFiles = rest.join("|").split(",").map((f) => f.trim()).filter((f) => f !== "" && f !== "<no value>");
-      return { image, status, health, restarts: Number(restarts), exitCode: Number(exitCode), configFiles };
+      return { image, status, health, restarts: Number(restarts), exitCode: Number(exitCode), oneoff: String(oneoff).toLowerCase() === "true", configFiles };
     },
     /** `--force-recreate`: tjenestene startes alltid på nytt med imaget taggen peker på NÅ. `--no-build`: aldri bygging her. */
     async up(ctx, services, { timeoutMs = 900_000 } = {}) {

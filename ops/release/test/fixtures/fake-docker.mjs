@@ -111,7 +111,8 @@ function up(state, m, services) {
     const behaviour = state.records[image]?.behaviour ?? {};
     const health = m.services[name].healthcheck ? (behaviour.health?.[name] ?? "healthy") : "none";
     const crashing = (behaviour.crashloop ?? []).includes(name);
-    state.containers[name] = [{ id: randomBytes(32).toString("hex"), image, status: "running", health, restarts: 0, crashing, configFiles: m.files.join(",") }];
+    const oneoffs = state.inject.keep_oneoff === true ? (state.containers[name] ?? []).filter((c) => c.oneoff) : [];
+    state.containers[name] = [{ id: randomBytes(32).toString("hex"), image, status: "running", health, restarts: 0, crashing, configFiles: m.files.join(",") }, ...oneoffs];
     started += 1;
     if (state.inject.kill_parent_after === started) {
       delete state.inject.kill_parent_after;
@@ -122,7 +123,7 @@ function up(state, m, services) {
     if (state.inject.sigint_parent_after === started) {
       delete state.inject.sigint_parent_after;
       save(state);
-      process.kill(process.ppid, "SIGINT");
+      process.kill(process.ppid, state.inject.parent_signal ?? "SIGINT");
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
     }
   }
@@ -286,7 +287,7 @@ if (argv[0] === "compose") {
     container.status = container.restarts % 2 === 0 ? "running" : "restarting";
     save(state);
   }
-  process.stdout.write(`${container.image}|${container.status}|${container.health}|${container.restarts}|0|${container.configFiles}\n`);
+  process.stdout.write(`${container.image}|${container.status}|${container.health}|${container.restarts}|0|${container.oneoff ? "True" : "False"}|${container.configFiles}\n`);
 } else {
   fail(`unknown docker command ${argv.join(" ")}`);
 }
