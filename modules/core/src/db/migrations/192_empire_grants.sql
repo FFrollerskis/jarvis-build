@@ -6,7 +6,7 @@
 -- jarvis-class: empire_grants ORG_OWNED
 --
 -- MODELL: empiren bor i eierens HJEMTENANT (radene er synlige kun i den tenanten). Høyst én empire per (tenant, eier). Sammensetningen er historikkrader (aldri slettet, aldri gjenåpnet): hver innmelding/fjerning øker `composition_epoch` med nøyaktig 1 i SAMME transaksjon.
--- «Tilbakekall alle» øker den også (i samme transaksjon som tilbakekallet), så et grant som skrives samtidig blir foreldet.
+-- Ethvert tilbakekall (ett jti eller alle) øker den også, i samme transaksjon, så et grant som skrives samtidig, også etterfølgeren til et forbrukt grant, blir foreldet.
 -- Et grant-kort (`jti`) er ENGANGSbeviset: forbrukes og tilbakekalles hver høyst én gang, alle andre felt er uforanderlige, levetiden er høyst 5 minutter (her i tillegg til kontrakten). Raden følger sesjonsgrantet (oppryddingen av utløpte sesjonsgrant sletter den); et ukjent `jti` nektes alltid.
 --
 -- AVGRENSNING: `entity_tenant_id` har bevisst INGEN fremmednøkkel til `tenants` (scope-FK-vakten krever tenant_id i alle nøkler mot en tabell med tenant_id-kolonne): eksistens, medlemskap og eierforhold kontrolleres av empire-tjenesten. Vaktene her er konsistenssperrer (siste skanse), ikke signaturverifisering.

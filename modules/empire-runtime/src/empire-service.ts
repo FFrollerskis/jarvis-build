@@ -402,8 +402,8 @@ export function createEmpireService(deps: EmpireServiceDeps): EmpireService {
           jti = parsed.success ? parsed.data : deny("invalid_request");
         }
         const revoked = await withTenantTransaction(deps.pool, home, async (client) => {
-          // «Alle» øker empire-epoken i SAMME transaksjon: et bevis som skrives samtidig (utstedelse eller rotasjon) ble til før tilbakekallet og blir foreldet, selv om raden ikke fantes da oppdateringen under kjørte.
-          if (jti === null) await client.query("UPDATE empires SET composition_epoch = composition_epoch + 1 WHERE tenant_id = $1 AND person_id = $2", [home, presenter.person_id]);
+          // HVERT tilbakekall (ett jti eller alle) øker empire-epoken i SAMME transaksjon, også når ingen rad treffes: et forbrukt bevis kan ha en rotasjon i gang, og etterfølgeren (eller en samtidig utstedelse) ble til før tilbakekallet og blir foreldet. Prisen: eierens andre ubrukte bevis blir også foreldet og må hentes på nytt.
+          await client.query("UPDATE empires SET composition_epoch = composition_epoch + 1 WHERE tenant_id = $1 AND person_id = $2", [home, presenter.person_id]);
           const result = await client.query(
             `UPDATE empire_grants SET revoked_at = clock_timestamp(), revoked_by = $2
               WHERE tenant_id = $1 AND person_id = $2 AND revoked_at IS NULL AND consumed_at IS NULL AND ($3::text IS NULL OR jti = $3)`,

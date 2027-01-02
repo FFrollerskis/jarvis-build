@@ -654,33 +654,39 @@ describe("MCE2 adversarielt", () => {
     const first = await w.issue();
     const second = await w.issue();
     const foreign = await other.issue();
+    const epochNow = async (): Promise<number> => {
+      const listed = await w.service.list(w.caller);
+      if (!listed.ok) throw new Error(listed.reason);
+      return listed.composition_epoch;
+    };
+    const start = await epochNow();
     await w.killSwitch.activateDurable("test", w.owner);
     try {
       expect(await w.service.revokeGrants(w.caller, { jti: first.jti })).toEqual({ ok: true, revoked: 1 });
     } finally {
       await w.killSwitch.deactivateDurable(w.owner);
     }
-    await denied(w, first, "grant_revoked");
-    const epochNow = async (): Promise<number> => {
-      const listed = await w.service.list(w.caller);
-      if (!listed.ok) throw new Error(listed.reason);
-      return listed.composition_epoch;
-    };
-    const before = await epochNow();
-    expect(await w.service.revokeGrants(w.caller, { jti: foreign.jti })).toEqual({ ok: true, revoked: 0 });
-    // Ett utpekt bevis rører ikke epoken; «alle» øker den, så heller ingen samtidig utstedelse overlever.
-    expect(await epochNow()).toBe(before);
-    expect(await w.service.revokeGrants(w.caller)).toEqual({ ok: true, revoked: 1 });
-    expect(await epochNow()).toBe(before + 1);
+    // Ethvert tilbakekall øker epoken, også av ett jti: eierens andre bevis blir foreldet med, mens kvitteringen bare teller radene som ble merket.
+    expect(await epochNow()).toBe(start + 1);
+    await denied(w, first, "stale_empire_epoch");
     await denied(w, second, "stale_empire_epoch");
-    expect((await grantRow(db, second.jti))?.revoked_at).not.toBeNull();
+    expect((await grantRow(db, first.jti))?.revoked_at).not.toBeNull();
+    expect((await grantRow(db, second.jti))?.revoked_at).toBeNull();
+    // En annen persons jti merkes ikke, og den personens empire røres ikke.
+    expect(await w.service.revokeGrants(w.caller, { jti: foreign.jti })).toEqual({ ok: true, revoked: 0 });
     expect((await grantRow(db, foreign.jti))?.revoked_at).toBeNull();
+    expect((await other.navigate(foreign)).ok).toBe(true);
+    const third = await w.issue();
+    expect(await w.service.revokeGrants(w.caller)).toEqual({ ok: true, revoked: 2 });
+    await denied(w, third, "stale_empire_epoch");
     expect(reasonOf(await w.service.revokeGrants(w.caller, { jti: "x" }))).toBe("invalid_request");
-    expect((await auditRows(db, w.home, "empire.grants_revoked")).map((r) => r.payload["count"])).toEqual([1, 0, 1]);
-    // Et brukt grant kan ikke «tilbakekalles» (posten er endelig).
+    expect((await auditRows(db, w.home, "empire.grants_revoked")).map((r) => r.payload["count"])).toEqual([1, 0, 2]);
+    // Et brukt grant kan ikke merkes (posten er endelig), men tilbakekallet gjør etterfølgeren ubrukelig.
     const used = await w.issue();
-    await w.navigate(used);
+    const rotated = await w.navigate(used);
+    if (!rotated.ok) throw new Error(rotated.reason);
     expect(await w.service.revokeGrants(w.caller, { jti: used.jti })).toEqual({ ok: true, revoked: 0 });
+    await denied(w, rotated.grant, "stale_empire_epoch");
   });
 });
 
@@ -780,6 +786,37 @@ describe("MCE2 kontroller som holder alene", () => {
     const fresh = await service.issueGrant(w.caller, { entity_ids: w.entities });
     if (!fresh.ok) throw new Error(fresh.reason);
     expect((await w.navigate(fresh.grant, { service })).ok).toBe(true);
+  });
+
+  it("tilbakekall av det forbrukte beviset før rotasjonen leser epokene: ingen oversikt og ikke noe nytt grant", async () => {
+    const w = await world("ett-rotasjon");
+    let jti = "";
+    let receipt: unknown;
+    const { hook, service, arm } = hookedService(w, COMPOSITION_READ, 3, async () => (receipt = await w.service.revokeGrants(w.caller, { jti })));
+    const issued = await service.issueGrant(w.caller, { entity_ids: w.entities });
+    if (!issued.ok) throw new Error(issued.reason);
+    jti = issued.grant.jti;
+    arm();
+    const outcome = await w.navigate(issued.grant, { service });
+    expect(hook.fired()).toBe(true);
+    // Posten er alt forbrukt (ingenting å merke), men rotasjonen stoppes likevel.
+    expect(receipt).toEqual({ ok: true, revoked: 0 });
+    expect(reasonOf(outcome)).toBe("stale_empire_epoch");
+    expect((await q("SELECT count(*)::int AS n FROM empire_grants WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(1);
+  });
+
+  it("tilbakekall av det forbrukte beviset rett før det roterte grantet skrives: etterfølgeren virker aldri", async () => {
+    const w = await world("ett-rotert");
+    let jti = "";
+    const { hook, service, arm } = hookedService(w, "INSERT INTO empire_grants", 1, () => w.service.revokeGrants(w.caller, { jti }));
+    const issued = await service.issueGrant(w.caller, { entity_ids: w.entities });
+    if (!issued.ok) throw new Error(issued.reason);
+    jti = issued.grant.jti;
+    arm();
+    const outcome = await w.navigate(issued.grant, { service });
+    expect(hook.fired()).toBe(true);
+    if (!outcome.ok) throw new Error(outcome.reason);
+    await denied(w, outcome.grant, "stale_empire_epoch", { service });
   });
 
   it("epokene leses FØR virksomhetene vurderes: en endring etter epokelesingen gjør det utstedte grantet foreldet", async () => {
