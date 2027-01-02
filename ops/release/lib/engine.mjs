@@ -185,14 +185,35 @@ export function createEngine(deps) {
     return { files: [...composeFiles(dir), override], project };
   }
 
-  /**
-   * Oppsettet for register-lesing FØR LKG er kjent: LKG fra den lokale kopien, ellers kjørende stacks `migrate`-image. Mangler også det, leses ingenting (`null`):
-   * `compose run` ville BYGGET imaget fra utsjekken, altså kandidatkode med migreringsnøkkel, også i en tørrkjøring.
-   */
-  async function earlyContext(config, temporary, local) {
-    const fromLkg = local ? await trustedContext(local.current, config.name, temporary) : null;
-    if (fromLkg !== null) return fromLkg;
-    return (await docker.imageId(servicesOf(config).image("migrate"))) === null ? null : checkout(config.name);
+  /** Registerer tilbakerullingene som ikke nådde registeret, og returnerer dem som fortsatt ikke er registrert. */
+  async function recordPending(pending, confirm) {
+    const left = [];
+    for (const entry of pending) {
+      try {
+        await register.recordRollback(entry.release_id, entry.reason, confirm);
+        out(`registrert den ventende tilbakerullingen av utgivelsen ${entry.release_id}`);
+      } catch (error) {
+        if (!(error instanceof RegisterError)) throw error;
+        left.push(entry);
+        warn(`den ventende tilbakerullingen av ${entry.release_id} kunne ikke registreres (${error.reasons[0] ?? error.code})`);
+      }
+    }
+    tryWriteJournal(() => state.writePending(left));
+    return left;
+  }
+
+  const unrecordedRefusal = (left) =>
+    new Refusal(["rollback_unrecorded"], [
+      "en tilbakerulling er ikke registrert ennå, og registeret kan derfor ha feil last-known-good:",
+      ...left.map((entry) => `  utgivelse ${entry.release_id} (${short(entry.git_sha)}), årsak ${entry.reason}`),
+      "den registreres av «deploy --apply», «rollback --apply» eller «baseline --apply» når registeret svarer"
+    ]);
+
+  /** Uten svar fra registeret: `--confirm` sammenlignes med tenant-id-en utføreren selv bekreftet sist. */
+  function assertLocalConfirm(confirm, current, local) {
+    const tenant = current?.tenant ?? local?.tenant;
+    if (tenant === undefined) throw new Refusal(["confirm_unverified"], ["--confirm kan ikke kontrolleres: verken registeret eller utførerens tilstand kan leses"]);
+    if (confirm !== tenant) throw new Refusal(["confirm_mismatch"], ["--confirm må være nøyaktig tenant-id-en (ingenting er byttet)"]);
   }
 
   async function headState() {
@@ -290,7 +311,14 @@ export function createEngine(deps) {
     if (local === null) throw new Refusal(["local_lkg_missing"], ["den lokale LKG-kopien mangler (ny vert eller ny tilstandsmappe): sjekk ut commiten som faktisk kjører, kjør «baseline --apply», og prøv igjen"]);
     trusted.ctx = await trustedContext(local.current, config.name, temporary);
     if (trusted.ctx === null) throw new Refusal(["register_image_missing"], ["LKG-ens migrate-image eller commit finnes ikke lokalt (git fetch, eller ny «baseline» på den kjørende commiten)"]);
-    const answer = await asRefusal(() => register.lkg(releaseId));
+    const pending = state.pending();
+    let answer = await asRefusal(() => register.lkg(releaseId, confirm));
+    if (pending.length > 0) {
+      // En tørrkjøring kan ikke registrere: den nektes, så registerets LKG aldri brukes mens en tilbakerulling mangler.
+      const left = temporary ? pending : await recordPending(pending, confirm);
+      if (left.length > 0) throw unrecordedRefusal(left);
+      answer = await asRefusal(() => register.lkg(releaseId, confirm));
+    }
     const release = answer.release;
     if (!release) throw new Refusal(["release_unknown"]);
     if (release.git_sha !== head) throw new Refusal(["head_is_not_release_commit"], [`HEAD er ${short(head)}, utgivelsen gjelder ${short(release.git_sha)}: sjekk ut den commiten først`]);
@@ -428,6 +456,17 @@ export function createEngine(deps) {
     if (sha) warn(`(manifestet for ${short(sha)} ligger i utførerens tilstandsmappe: pending-manifest.json)`);
   }
 
+  /** Husker en tilbakerulling registeret ikke fikk: den registreres før neste handling, og shaen velges aldri som mål. */
+  function addPending(entry) {
+    let entries = [];
+    try {
+      entries = state.pending();
+    } catch {
+      entries = [];
+    }
+    state.writePending([...entries.filter((e) => e.release_id !== entry.release_id), entry]);
+  }
+
   /** Registrerer utfallet (usunt manifest + tilbakerulling). En registerfeil stopper aldri selve tilbakerullingen. */
   async function recordOutcome({ releaseId, sha, unhealthy, manifest, reason, confirm }) {
     const missed = [];
@@ -443,6 +482,7 @@ export function createEngine(deps) {
       await register.recordRollback(releaseId, reason, confirm);
     } catch (error) {
       missed.push(`rollback:${error?.reasons?.[0] ?? error?.code ?? "error"}`);
+      tryWriteJournal(() => addPending({ release_id: releaseId, git_sha: sha, reason }));
     }
     if (missed.length > 0) {
       warn(`registeret fikk IKKE hele utfallet (${missed.join(", ")})`);
@@ -477,6 +517,7 @@ export function createEngine(deps) {
     tryWriteJournal(() => journal("rolling_back", { code }));
     const reason = code === "aborted" ? "owner_decision" : "health_check_failed";
     const outcome = { releaseId: plan.releaseId, sha: plan.head, unhealthy: code !== "aborted", manifest: entry.manifest, reason, confirm };
+    const switchedBack = () => tryWriteJournal(() => state.writeRunning({ source: "rollback", release_id: plan.releaseId, git_sha: plan.lkg.git_sha, images: plan.lkg.images, tenant: confirm }));
     try {
       await restore({ lkg: plan.lkg, lkgDir: plan.lkgDir, config: plan.before.config, project: plan.project });
     } catch (failure) {
@@ -487,6 +528,7 @@ export function createEngine(deps) {
       await recordOutcome(outcome);
       return EXIT.rollbackFailed;
     }
+    switchedBack();
     await recordOutcome(outcome);
     tryWriteJournal(() => journal("rolled_back", { code }));
     out(`rullet tilbake til ${plan.lkg.git_sha} (nøyaktig siste kjente gode image); utrullingen av ${short(plan.head)} er registrert som tilbakerullet`);
@@ -500,7 +542,7 @@ export function createEngine(deps) {
       journal("failed_before_switch", { code });
       throw new Refusal([code], [detail ?? "ingenting er byttet; kjørende tjenester er urørt"]);
     };
-    state.writeLkg(pickLkg(plan.lkg));
+    state.writeLkg(pickLkg(plan.lkg), confirm);
     journal("building");
     for (const name of plan.services.built) await docker.tag(plan.lkg.images[name], `${LOCAL_TAG}/${name}:lkg`);
 
@@ -551,6 +593,8 @@ export function createEngine(deps) {
       return rollbackAfterFailure(plan, journal, entry, error, confirm);
     }
 
+    // Byttet er vellykket: dette er det utføreren nå har i drift, uansett om registreringen under lykkes.
+    tryWriteJournal(() => state.writeRunning({ source: "deploy", release_id: plan.releaseId, git_sha: plan.head, images, tenant: confirm }));
     tryWriteJournal(() => journal("recording"));
     try {
       await register.recordManifest({ sha: plan.head, releaseId: plan.releaseId, health: "healthy", lkg: plan.stage === "full", manifest: entry.manifest, confirm });
@@ -564,7 +608,7 @@ export function createEngine(deps) {
       return EXIT.unrecorded;
     }
     if (plan.stage === "full") {
-      tryWriteJournal(() => state.writeLkg({ git_sha: plan.head, release_id: plan.releaseId, ...entry.manifest, recorded_at: new Date(now()).toISOString() }));
+      tryWriteJournal(() => state.writeLkg({ git_sha: plan.head, release_id: plan.releaseId, ...entry.manifest, recorded_at: new Date(now()).toISOString() }, confirm));
       await tryTagLkg(plan.services.built, images);
     }
     tryWriteJournal(() => {
@@ -598,37 +642,72 @@ export function createEngine(deps) {
     }
   }
 
-  /** Rollback = angre siste utrulling. Uten `--release` gjelder den avbrutte (eller sist fullførte) utrullingen i journalen, ellers går tjenestene bare tilbake til LKG. */
+  /** Lokal LKG til rollback og status: lkg.json, ellers reservekopien (utrulling krever en lesbar lkg.json). */
+  function localCopy(damaged) {
+    return optionalState(() => state.lkg(), "den lokale LKG-kopien", damaged) ?? optionalState(() => state.lkgBackup(), "reservekopien av LKG");
+  }
+
+  /**
+   * Rollback = angre det utføreren sist satte i drift (running.json), eller den avbrutte utrullingen. Kan utgivelsen ikke bestemmes sikkert, kreves `--release`; rollback sier aldri «ingenting å
+   * gjøre» uten å VITE at det som er satt i drift er målet (en utgivelse kan ha identiske image-id-er).
+   */
   async function rollback({ releaseId: requested, reason, apply, confirm }) {
     let stateDamaged = false;
     const markDamaged = () => { stateDamaged = true; };
     const journalled = optionalState(() => state.journal(), "journalen", markDamaged);
     const unfinished = journalled && UNFINISHED_PHASES.includes(journalled.phase) && journalled.lkg ? journalled : null;
+    const current = optionalState(() => state.running(), "running-tilstanden", markDamaged);
+    const pending = optionalState(() => state.pending(), "listen over uregistrerte tilbakerullinger", markDamaged);
+    if (pending === null && !requested) throw new Refusal(["release_required"], ["listen over uregistrerte tilbakerullinger er uleselig: oppgi utgivelsen med --release"]);
     const { config } = await render(repoRoot, undefined);
     const project = config.name;
-    const running = await runningStates(checkout(project), servicesOf(config).longRunning);
-    const stillRunning = (images) => running.every(({ name, containers }) => containers.length > 0 && containers.every((c) => c?.image === images?.[name]));
-    const lastDeploy = journalled?.op === "deploy" && ["done", "deployed_unrecorded"].includes(journalled.phase) && stillRunning(journalled.manifest?.images) ? journalled : null;
-    const releaseId = requested ?? unfinished?.release_id ?? lastDeploy?.release_id ?? null;
-    const local = optionalState(() => state.lkg(), "den lokale LKG-kopien", markDamaged);
-    trusted.ctx = await earlyContext(config, !apply, local);
-    let answer = null;
-    const unreadable = (code) => warn(`registeret kan ikke leses (${code}); bruker den lokale kopien`);
-    if (trusted.ctx === null) unreadable("register_image_missing");
-    else {
+    let releaseId = requested ?? unfinished?.release_id ?? null;
+    if (releaseId === null && current?.source === "deploy") {
+      // Stoppede containere sier ingenting nytt; et ANNET image betyr at noe utenom utføreren har endret det som kjører.
+      const running = await runningStates(checkout(project), servicesOf(config).longRunning);
+      if (!running.every(({ name, containers }) => containers.every((c) => c?.image === current.images?.[name]))) {
+        throw new Refusal(["release_undetermined"], ["de kjørende containerne er ikke de utføreren sist satte i drift: oppgi utgivelsen med --release"]);
+      }
+      releaseId = current.release_id;
+    }
+    if (requested && current?.source === "deploy" && current.release_id !== requested) warn(`advarsel: utføreren satte sist utgivelsen ${current.release_id} i drift, ikke ${requested}`);
+
+    const local = localCopy(markDamaged);
+    trusted.ctx = local ? await trustedContext(local.current, config.name, !apply) : null;
+    const readRegister = async () => {
       try {
-        answer = await register.lkg(releaseId ?? undefined);
+        return await register.lkg(releaseId ?? undefined, apply ? confirm : undefined);
       } catch (error) {
         if (!(error instanceof RegisterError)) throw error;
-        unreadable(error.reasons[0] ?? error.code);
+        if (error.code === "confirm_mismatch") throw new Refusal(["confirm_mismatch"], ["--confirm må være nøyaktig tenant-id-en (ingenting er byttet)"]);
+        if (error.reasons.includes("release_unknown")) throw new Refusal(["release_unknown"]);
+        warn(`registeret kan ikke leses (${error.reasons[0] ?? error.code}); bruker den lokale kopien`);
+        return null;
+      }
+    };
+    let answer = null;
+    if (trusted.ctx === null) warn(`registeret kan ikke leses (${local ? "register_image_missing" : "local_lkg_missing"}); bruker den lokale kopien`);
+    else answer = await readRegister();
+
+    let waiting = pending ?? [];
+    if (apply && answer && waiting.length > 0) {
+      waiting = await recordPending(waiting, confirm);
+      answer = await readRegister();
+    }
+    const localEntries = local ? [local.current, ...(local.previous ?? [])].filter(Boolean) : [];
+    if (!answer) {
+      if (apply) assertLocalConfirm(confirm, current, local);
+      if (requested && ![current, unfinished, journalled, ...waiting, ...localEntries].some((e) => e?.release_id === requested)) {
+        throw new Refusal(["release_unverified"], ["registeret kan ikke leses, og utgivelsen er ukjent for utføreren (se «status»)"]);
       }
     }
-    if (answer && releaseId && !answer.release) throw new Refusal(["release_unknown"]);
-    const attempted = unfinished ?? lastDeploy;
-    const releaseSha = answer?.release?.git_sha ?? (attempted !== null && attempted.release_id === releaseId ? attempted.git_sha : null);
-    let target = unfinished && (!requested || requested === unfinished.release_id) ? unfinished.lkg : answer?.lkg ?? null;
-    if (!target && local) target = [local.current, ...(local.previous ?? [])].find((entry) => entry && entry.git_sha !== releaseSha) ?? null;
-    if (!target) throw new Refusal(["no_rollback_target"], ["ingen LKG i registeret eller lokalt"]);
+    const releaseSha = answer?.release?.git_sha
+      ?? (releaseId === null ? null : [current?.source === "deploy" ? current : null, journalled, ...waiting, ...localEntries].find((e) => e?.release_id === releaseId)?.git_sha ?? null);
+    // Commiten som rulles bort og commiter med uregistrert tilbakerulling velges aldri som mål.
+    const excluded = new Set([releaseSha, ...waiting.map((e) => e.git_sha)].filter(Boolean));
+    const ownLkg = unfinished && (!requested || requested === unfinished.release_id) ? unfinished.lkg : null;
+    const target = [ownLkg, answer?.lkg, ...localEntries].find((entry) => entry && !excluded.has(entry.git_sha)) ?? null;
+    if (!target) throw new Refusal(["no_rollback_target"], ["ingen brukbar LKG i registeret eller lokalt: sjekk ut en kjent god commit, sett den i drift for hånd og kjør «baseline --apply»"]);
     if (!(await git.hasCommit(target.git_sha))) throw new Refusal(["lkg_commit_unavailable"], [`commiten ${target.git_sha} finnes ikke lokalt (git fetch)`]);
     const targetDir = await exportCommit(target.git_sha, !apply);
     const rendered = await render(targetDir, project, target.git_sha);
@@ -638,17 +717,23 @@ export function createEngine(deps) {
     assertComposeFiles(states);
     const atTarget = states.every(({ name, containers }) => containers.length > 0 && containers.every((c) => c?.image === target.images[name] && c.status === "running" && c.health !== "unhealthy"));
     if (atTarget && !unfinished) {
-      out(`tjenestene kjører allerede last-known-good ${target.git_sha}: ingenting å gjøre`);
-      // Ødelagte tilstandsfiler skrives på nytt fra det som faktisk kjører, ellers ville de blokkert all videre utrulling.
-      if (apply && stateDamaged) {
-        tryWriteJournal(() => {
-          state.writeLkg(pickLkg(target));
-          state.writeJournal({ op: "rollback", phase: "rolled_back", release_id: releaseId, stage: null, git_sha: releaseSha, lkg: pickLkg(target) });
-        });
-        out("utførerens tilstandsfiler er skrevet på nytt");
+      if (current !== null && current.git_sha === target.git_sha) {
+        out(`tjenestene kjører allerede last-known-good ${target.git_sha}: ingenting å gjøre`);
+        // Ødelagte tilstandsfiler skrives på nytt fra det som faktisk kjører, ellers ville de blokkert all videre utrulling.
+        if (apply && stateDamaged) {
+          tryWriteJournal(() => {
+            const tenant = confirm;
+            state.writeLkg(pickLkg(target), tenant);
+            state.writeRunning({ source: "rollback", release_id: releaseId, git_sha: target.git_sha, images: target.images, tenant });
+            state.writeJournal({ op: "rollback", phase: "rolled_back", release_id: releaseId, stage: null, git_sha: releaseSha, lkg: pickLkg(target) });
+            if (pending === null) state.writePending([]);
+          });
+          out("utførerens tilstandsfiler er skrevet på nytt");
+        }
+        if (requested) warn(`utgivelsen ${requested} er IKKE merket som tilbakerullet av dette; skal den ikke videre: ops/nas/release.sh record rollback --release ${requested} --reason ${reason ?? "owner_decision"} --confirm <tenant_id>`);
+        return EXIT.ok;
       }
-      if (requested) warn(`utgivelsen ${requested} er IKKE merket som tilbakerullet av dette; skal den ikke videre: ops/nas/release.sh record rollback --release ${requested} --reason ${reason ?? "owner_decision"} --confirm <tenant_id>`);
-      return EXIT.ok;
+      if (releaseId === null) throw new Refusal(["release_undetermined"], ["utføreren vet ikke hvilken utgivelse som er satt i drift: oppgi den med --release"]);
     }
     const targetContext = await trustedContext(target, project, !apply);
     if (targetContext) trusted.ctx = targetContext;
@@ -669,15 +754,22 @@ export function createEngine(deps) {
       warn(`ROLLBACK FEILET (${failure?.code ?? "error"}${failure?.detail ? `: ${failure.detail}` : ""}); rett opp og kjør «rollback --apply» på nytt`);
       return EXIT.rollbackFailed;
     }
+    const tenant = answer ? confirm : current?.tenant ?? local?.tenant;
+    tryWriteJournal(() => state.writeRunning({ source: "rollback", release_id: releaseId, git_sha: target.git_sha, images: target.images, tenant }));
     const drift = configHash((await render(targetDir, project)).canonical, state.salt()) !== target.config_hash;
     if (drift) warn("advarsel: config_drift_since_lkg (oppsettet eller env-filen er endret siden LKG; imagene er likevel nøyaktig LKG)");
+    if (pending === null) tryWriteJournal(() => state.writePending([]));
+    if (answer && answer.chain_ok === false) warn("advarsel: registerkjeden verifiserer ikke; kontroller registeret før du bruker det til noe mer");
     const missed = releaseId ? await recordOutcome({ releaseId, sha: releaseSha, unhealthy: false, manifest: null, reason: reason ?? "owner_decision", confirm }) : [];
     tryWriteJournal(() => {
-      state.writeLkg(pickLkg(target));
+      state.writeLkg(pickLkg(target), tenant);
       state.writeJournal({ ...entry, phase: "rolled_back" });
     });
     out(`rullet tilbake til ${target.git_sha}`);
-    return missed.length > 0 ? EXIT.unrecorded : EXIT.ok;
+    if (releaseId === null) warn("ingen utgivelse er merket som tilbakerullet (utføreren hadde ingen i drift å angre)");
+    // Uten running-tilstand vet utføreren ikke hva som sto der: utført, men ikke registrert.
+    const unattributed = releaseId === null && current === null;
+    return missed.length > 0 || unattributed ? EXIT.unrecorded : EXIT.ok;
   }
 
   /** Nekter rollback når migrasjonene anvendt siden målet har brytende setninger: gammel kode virker da ikke mot dette skjemaet. */
@@ -735,11 +827,18 @@ export function createEngine(deps) {
       out("tørrkjøring (ingenting er registrert); kjør med --apply --confirm <tenant_id>");
       return EXIT.ok;
     }
+    const pending = state.pending();
+    if (pending.length > 0) {
+      await asRefusal(() => register.lkg(undefined, confirm));
+      const left = await recordPending(pending, confirm);
+      if (left.length > 0) throw unrecordedRefusal(left);
+    }
     const manifest = { images, config_hash: configHash(rendered.canonical, state.salt()), migration_head: migrationHead };
     await asRefusal(() => register.recordManifest({ sha: head, health: "healthy", lkg: true, manualBaseline, manifest, confirm }));
     await tryTagLkg(services.built, images);
     tryWriteJournal(() => {
-      state.writeLkg({ git_sha: head, release_id: null, ...manifest, recorded_at: new Date(now()).toISOString() });
+      state.writeLkg({ git_sha: head, release_id: null, ...manifest, recorded_at: new Date(now()).toISOString() }, confirm);
+      state.writeRunning({ source: "baseline", release_id: null, git_sha: head, images, tenant: confirm });
       state.writeJournal({ op: "baseline", phase: "done", release_id: null, stage: null, git_sha: head });
     });
     out("registrert som last-known-good (attestert av eier, ikke gått gjennom trinnene)");
@@ -750,13 +849,18 @@ export function createEngine(deps) {
   async function status() {
     const journal = optionalState(() => state.journal(), "journalen");
     out(journal ? `siste operasjon: ${journal.op} i fasen ${journal.phase}${journal.code ? ` (${journal.code})` : ""}${journal.release_id ? `, utgivelse ${journal.release_id}` : ""}` : "siste operasjon: ingen");
-    const local = optionalState(() => state.lkg(), "den lokale LKG-kopien");
+    const local = localCopy();
     out(local ? `lokal LKG: ${local.current.git_sha}` : "lokal LKG: ingen");
+    const current = optionalState(() => state.running(), "running-tilstanden");
+    out(current ? `satt i drift av utføreren: ${current.git_sha} (${current.source}${current.release_id ? `, utgivelse ${current.release_id}` : ""})` : "satt i drift av utføreren: ukjent");
+    for (const entry of optionalState(() => state.pending(), "listen over uregistrerte tilbakerullinger") ?? []) {
+      out(`uregistrert tilbakerulling: utgivelse ${entry.release_id} (${entry.git_sha}), årsak ${entry.reason}`);
+    }
     const { config } = await render(repoRoot, undefined);
     const ctx = checkout(config.name);
-    trusted.ctx = await earlyContext(config, true, local);
+    trusted.ctx = local ? await trustedContext(local.current, config.name, true) : null;
     let lkg = local?.current ?? null;
-    if (trusted.ctx === null) out("registeret: ikke lesbart (register_image_missing)");
+    if (trusted.ctx === null) out(`registeret: ikke lesbart (${local ? "register_image_missing" : "local_lkg_missing"})`);
     else {
       try {
         const answer = await register.lkg();

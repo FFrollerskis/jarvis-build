@@ -63,9 +63,11 @@ export function createRegister({ docker, trusted }) {
   };
 
   return {
-    /** Siste kjente gode utgivelse (med `releaseId`: den som ikke er utgivelsens egen commit). */
-    async lkg(releaseId) {
-      return expectJson(await release(["lkg", ...(releaseId ? ["--release", releaseId] : [])]), "release_lkg");
+    /** Siste kjente gode utgivelse (med `releaseId`: den som ikke er utgivelsens egen commit). Med `confirm` stopper CLI-en en feil tenant-id før noe leses (exit 2). */
+    async lkg(releaseId, confirm) {
+      const result = await release(["lkg", ...(releaseId ? ["--release", releaseId] : []), ...(confirm ? ["--confirm", confirm] : [])]);
+      if (confirm && result.code === 2) throw new RegisterError("confirm_mismatch");
+      return expectJson(result, "release_lkg");
     },
     async preflight(releaseId, stage, confirm) {
       return expectJson(await release(["preflight", "--release", releaseId, "--stage", stage, ...(confirm ? ["--confirm", confirm] : [])]), "release_preflight", [0, 3]);

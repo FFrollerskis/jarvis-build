@@ -20,7 +20,8 @@ import { createReleasePlaneView, type ReleasePlaneView } from "./release-view.ts
  *
  * Kommandoer:
  *   status                                                                                                   les: flagget, frys, budsjett, last-known-good, kjeden og siste utgivelser
- *   lkg       [--release <id>]                                                                               les (én JSON-linje): last-known-good; med --release: den som ikke er utgivelsens egen commit
+ *   lkg       [--release <id>] [--confirm <tenant_id>]                                                       les (én JSON-linje): last-known-good; med --release: den som ikke er utgivelsens egen commit.
+ *                                                                                                             --confirm skriver ingenting, men stanser en feil tenant-id før noe annet gjøres
  *   preflight --release <id> --stage canary|full [--confirm <tenant_id>]                                     les (én JSON-linje): får utføreren rulle ut NÅ? Nektes med flagget av; exit 3 ved avslag.
  *                                                                                                             --confirm skriver ingenting, men stanser en feil tenant-id før noe annet gjøres
  *   plan    --sha <40 hex> --class E0|E1|E2 --kind <type> [--confirm <tenant_id>]                            ny utgivelse i `shadow` (E3 avvises; klassen kan ikke ligge under typens gulv eller en tidligere
@@ -72,7 +73,7 @@ const READ_ONLY: readonly Parsed["command"][] = Object.freeze(["status", "lkg"])
 
 const SPECS: Readonly<Record<Parsed["command"], { flags: readonly string[]; required: readonly string[]; switches: readonly string[] }>> = {
   status: { flags: [], required: [], switches: [] },
-  lkg: { flags: ["release"], required: [], switches: [] },
+  lkg: { flags: ["release", "confirm"], required: [], switches: [] },
   preflight: { flags: ["release", "stage", "confirm"], required: ["release", "stage"], switches: [] },
   plan: { flags: ["sha", "class", "kind", "confirm"], required: ["sha", "class", "kind"], switches: [] },
   advance: { flags: ["release", "to", "eval", "review", "confirm"], required: ["release", "to"], switches: [] },

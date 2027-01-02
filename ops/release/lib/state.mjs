@@ -4,8 +4,9 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { acquireLock } from "../../backup/lib/lock.mjs";
 
 /**
- * WP-EV8 del b: utførerens egen tilstand på verten, UTENFOR repoet. Journalen skrives FØR hvert steg som endrer noe (et avbrudd kan alltid fullføres med `rollback`), lkg.json er en lokal kopi av
- * siste kjente gode tilstand (register nede = rollback virker fortsatt). Ingenting her er hemmelig bortsett fra salten til konfig-hashen (0600, forlater aldri verten).
+ * WP-EV8 del b: utførerens egen tilstand på verten, UTENFOR repoet. Journalen skrives FØR hvert steg som endrer noe (et avbrudd kan alltid fullføres med `rollback`), lkg.json (med kopien
+ * lkg.bak.json) er en lokal kopi av siste kjente gode tilstand (register nede = rollback virker fortsatt), running.json er det utføreren sist satte i drift (kun etter et vellykket bytte) og
+ * pending-rollback.json tilbakerullinger registeret ikke har fått. Ingenting her er hemmelig bortsett fra salten til konfig-hashen (0600, forlater aldri verten).
  */
 export class StateError extends Error {
   constructor(code) {
@@ -83,17 +84,45 @@ export function createState({ dir, now = () => new Date() }) {
       return value;
     },
     lkg: () => readJson("lkg.json", "local_lkg_unreadable"),
-    /** Nyeste først; tidligere beholdes (rollback av en LKG-utgivelse trenger forrige når registeret er nede). */
-    writeLkg(current) {
-      let previous = [];
-      try {
-        const existing = readJson("lkg.json", "local_lkg_unreadable");
-        if (existing) previous = [existing.current, ...(existing.previous ?? [])].filter((entry) => entry && entry.git_sha !== current.git_sha);
-      } catch {
-        previous = [];
+    /** Reservekopien, for rollback/status når lkg.json er ødelagt eller borte (utrulling krever fortsatt en lesbar lkg.json). */
+    lkgBackup: () => readJson("lkg.bak.json", "local_lkg_unreadable"),
+    /** Nyeste først; tidligere beholdes (rollback av en LKG-utgivelse trenger forrige når registeret er nede). `tenant` er den bekreftede tenant-id-en. */
+    writeLkg(current, tenant) {
+      let existing = null;
+      for (const name of ["lkg.json", "lkg.bak.json"]) {
+        try {
+          existing = readJson(name, "local_lkg_unreadable");
+        } catch {
+          existing = null;
+        }
+        if (existing) break;
       }
-      writeJson("lkg.json", { version: 1, current, previous: previous.slice(0, 5) });
+      const previous = existing ? [existing.current, ...(existing.previous ?? [])].filter((entry) => entry && entry.git_sha !== current.git_sha) : [];
+      const value = { version: 1, ...((tenant ?? existing?.tenant) ? { tenant: tenant ?? existing.tenant } : {}), current, previous: previous.slice(0, 5) };
+      writeJson("lkg.bak.json", value);
+      writeJson("lkg.json", value);
     },
+    /** Det utføreren sist satte i drift (`deploy`, `rollback` eller attestert `baseline`). Skrives kun etter et vellykket bytte; mislykkes skrivingen fjernes den gamle (ukjent er tryggere enn feil). */
+    running: () => readJson("running.json", "running_unreadable"),
+    writeRunning({ source, release_id, git_sha, images, tenant }) {
+      try {
+        writeJson("running.json", { version: 1, source, release_id: release_id ?? null, git_sha, images, tenant, recorded_at: now().toISOString() });
+      } catch (error) {
+        try {
+          rmSync(file("running.json"), { force: true });
+        } catch {
+          // beholdes: feilen over meldes uansett
+        }
+        throw error;
+      }
+    },
+    /** Tilbakerullinger som ikke nådde registeret: registreres først ved neste kommando, og shaen velges aldri som mål. */
+    pending() {
+      const value = readJson("pending-rollback.json", "pending_rollback_unreadable");
+      if (value !== null && !Array.isArray(value.entries)) throw new StateError("pending_rollback_unreadable");
+      return value?.entries ?? [];
+    },
+    writePending: (entries) => writeJson("pending-rollback.json", { version: 1, entries }),
     /** Tilfeldig, vertslokal nøkkel til HMAC-en over det rendrede oppsettet: hashen i registeret kan da aldri gjettes tilbake til en hemmelighet. */
     salt() {
       try {

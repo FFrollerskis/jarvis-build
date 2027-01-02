@@ -173,6 +173,7 @@ export async function main(argv, options = {}) {
       warn(`avslått: ${error.code}`);
       if (error.code === "git_unsafe_directory") warn("  git nekter fordi repoet eies av en annen bruker: kjør som eieren av repoet");
       if (error.code === "journal_unreadable" || error.code === "local_lkg_unreadable") warn("  kjør «rollback --apply»: den leser registeret og skriver utførerens tilstandsfiler på nytt");
+      if (error.code === "pending_rollback_unreadable") warn("  kjør «rollback --release <utgivelsen som sist ble rullet tilbake> --apply»: den skriver listen på nytt");
       return EXIT.refused;
     }
     // Kun feilklassen: meldingen kan bære verdier fra miljøet.

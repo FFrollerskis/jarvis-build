@@ -78,12 +78,14 @@ function model(files, envPath, projectArg, { resolve: resolved = true } = {}) {
   return { name, services, networks: deep(merged.networks ?? {}), volumes: deep(merged.volumes ?? {}), files: files.map((f) => resolve(f)) };
 }
 
-function contextFiles(root, dir = root) {
+function contextFiles(root, dir = root, ignored = []) {
   const out = [];
   for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
     if ([".git", "node_modules", "docs", "var"].includes(entry.name) || entry.name.endsWith(".md") || entry.name.startsWith(".env")) continue;
     const path = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...contextFiles(root, path));
+    // `context_ignores`: filer utenfor imaget (som `.dockerignore`/Dockerfilens COPY-liste), så samme image-id kan komme fra ulike commiter (klassisk image-store).
+    if (ignored.includes(relative(root, path))) continue;
+    if (entry.isDirectory()) out.push(...contextFiles(root, path, ignored));
     else out.push(`${relative(root, path)}:${sha(readFileSync(path))}`);
   }
   return out;
@@ -107,7 +109,7 @@ function build(state, m, services) {
       process.kill(process.ppid, "SIGINT");
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);
     }
-    const id = `sha256:${sha(JSON.stringify([name, service.build.dockerfile, contextFiles(context)]))}`;
+    const id = `sha256:${sha(JSON.stringify([name, service.build.dockerfile, contextFiles(context, context, state.inject.context_ignores ?? [])]))}`;
     const migrationsDir = join(context, "modules", "core", "src", "db", "migrations");
     state.records[id] = { service: name, behaviour, migrations: existsSync(migrationsDir) ? readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort() : [] };
     state.images[imageRef(m, name)] = id;
@@ -181,6 +183,8 @@ function fakeRegister(state, args) {
     if (!found) refuse("release_unknown");
     return found;
   };
+  // Som den ekte CLI-en: feil `--confirm` avvises før noe leses (uansett kommando).
+  if (flag("confirm") !== undefined && flag("confirm") !== register.tenant) fail("--confirm må være nøyaktig den konfigurerte tenant-id-en", 2);
   if (register.unavailable === true) fail("feil: Error (meldingen gjengis ikke)", 3);
   const command = args[0] === "record" ? `record ${args[1]}` : args[0];
   if (command !== "lkg" && register.flag !== "on") fail("utgivelsesplanet er av (JARVIS_EV_RELEASE_PLANE er ikke «on»): release_plane_off", 3);
@@ -221,6 +225,7 @@ function fakeRegister(state, args) {
     return;
   }
   if (command === "record rollback") {
+    if (register.fail_record_rollback === true) fail("feil: Error (meldingen gjengis ikke)", 3);
     const r = release();
     register.rolled_back.push(r.git_sha);
     register.events.push({ type: "rollback", release_id: r.release_id, reason: flag("reason") });
