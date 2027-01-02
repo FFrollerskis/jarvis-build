@@ -258,6 +258,22 @@ describe("negative: hva som ikke får lenker", () => {
   });
 });
 
+describe("lenkene utvider ikke hva en kanal uten step-up får", () => {
+  it("et special-minne koblet via `related` vises på web, men aldri på telegram", async () => {
+    const w = await world();
+    await say(w.linked, w.tenant, "Jeg har hytte på fjellet og tar insulin", [
+      { subject: "hytte", content: "Eieren har en hytte på fjellet" },
+      { subject: "medisin", content: "Eieren har diabetes og tar insulin" }
+    ]);
+    expect(await links(w.tenant)).toHaveLength(1);
+    const levels = (await admin.query("SELECT sensitivity FROM memory_items WHERE tenant_id = $1 ORDER BY sensitivity", [w.tenant])).rows.map((r) => r.sensitivity);
+    expect(levels).toEqual(["normal", "special"]);
+    expect((await via(w.tenant, "hytte på fjellet"))["Eieren har diabetes og tar insulin"]).toBe("link");
+    const onTelegram = await retriever.search({ ...identity(w.tenant), channel: "telegram" }, { spaces: ["personal"], query: "hytte på fjellet", kinds: ["item"] });
+    expect(onTelegram.map((r) => r.content)).toEqual(["Eieren har en hytte på fjellet"]);
+  });
+});
+
 describe("contradicts", () => {
   it("et ubetrodd forslag mot eierens faktum gir nøyaktig `contradicts` (forslag -> levende rad); søket viser det ikke før eieren har godkjent", async () => {
     const w = await world();

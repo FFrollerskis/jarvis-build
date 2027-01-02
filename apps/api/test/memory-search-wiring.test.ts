@@ -46,7 +46,8 @@ describe("A: apps/api/src/main.ts registrerer memory.search i SAMME additionalTo
     expect(mainSource).toMatch(/import\s*\{[^}]*LlmExtractionAdapter[^}]*\}\s*from\s*"@jarvis\/memory"/s);
     expect(mainSource).not.toMatch(/import\s*\{[^}]*RuleBasedExtractor[^}]*\}\s*from\s*"@jarvis\/memory"/s);
     // D-402: uttrekket får en samtidighetsgrense (ett om gangen) - testen låser fortsatt at MemoryWriter bruker LlmExtractionAdapter(gateway, ...) og policy.
-    expect(mainSource).toMatch(/new MemoryWriter\(pool, memoryEmbedding, new LlmExtractionAdapter\(gateway[\s\S]*?\), policy\)/);
+    // WP-WIRE1b: femte argument er skriverens opsjoner; eneste lovlige form er minnegrafen bak `JARVIS_MEMORY_LINKS` (eksakt `on`, ellers `{}`).
+    expect(mainSource).toMatch(/new MemoryWriter\(pool, memoryEmbedding, new LlmExtractionAdapter\(gateway[\s\S]*?\), policy, flagOn\(process\.env, "JARVIS_MEMORY_LINKS"\) \? \{ links: true \} : \{\}\);/);
     expect(mainSource).toContain("JARVIS_MEMORY_EXTRACTION_CONCURRENCY");
     // Del 3 (JARVIS-013): innlimt/lang tekst (opts.pasted) er ikke eierens egne ord -> untrusted (karantene).
     // WP-SECFIX5: skriveveien er flyttet ut av `main.ts` til `memory-ingest.ts` (testbar uten komposisjonsroten); main kobler den inn, modulen eier trust-valget og kallet til `ingestText`.
