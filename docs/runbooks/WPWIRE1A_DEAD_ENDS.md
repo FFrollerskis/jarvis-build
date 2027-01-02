@@ -43,7 +43,9 @@ Bare eieren med signert enhet (samme port og step-up som JSON-eksporten). Ekspor
 
 - `oversikt.md` (omfang, tak, tellere, utelatte områder og filliste) og én fil per seksjon; rader fra `health`-området går til `<seksjon>.helse.md` og blandes aldri med andre. Kildene har ingen egen områdekolonne: en kilde som bare helserader peker på går til `sources.helse.md` (en kilde som også brukes av andre områder står i `sources.md`);
 - revisjonsraden `memory_data.exported` bærer formen (`json`/`markdown`) når Markdown-valget er PÅ; uten flagget er raden som før;
-- all lagret tekst står i kodeblokker med flere bakover-apostrofer enn den lengste rekken i innholdet, så bildelenker, rå HTML, lenker og forsøk på å lukke blokken aldri tolkes; styretegn, tekstretningstegn og andre usynlige tegn (nullbredde, myk bindestrek, tag-tegn, tilleggsvelgerne U+E0100-U+E01EF) vises synlig (for eksempel `<U+202E>` og `<U+200B>`, og sammensatte emoji vises derfor med `<U+200D>`); JSON-eksporten er uendret;
+- all lagret tekst står i kodeblokker med flere bakover-apostrofer enn den lengste rekken i innholdet, så bildelenker, rå HTML, lenker og forsøk på å lukke blokken aldri tolkes;
+- usynlige tegn vises synlig (for eksempel `<U+202E>`, `<U+200B>` og `<U+FE00>`): styretegn (unntatt tab og linjeskift), formattegn, alle tegn Unicode regner som «default ignorable» (variantvelgere, fyllere, tag-blokken) og U+2800. Tre slags står rått: VS15/VS16 rett etter en emoji eller et tastetegn (0-9 # *), den første variantvelgeren rett etter et Han-tegn og ZWJ mellom to emoji. Vanlige emoji (familie, hudtone, tastetegn, landflagg) vises derfor uendret, mens flagg bygget av tag-tegn (England, Skottland, Wales), ZWNJ og andre tegnvarianter vises med koder. Unntakene har en liten restkapasitet for skjult informasjon (ett valg per emoji, siffer eller Han-tegn), så visningen er ingen garanti mot all skjuling;
+- JSON-eksporten er uendret;
 - avkortede seksjoner står som «Avkortet: ja»;
 - svaret returneres i minnet: ingen fil skrives på disk og ingenting sendes ut.
 
