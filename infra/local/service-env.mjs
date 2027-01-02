@@ -576,7 +576,7 @@ export const SERVICE_ENV = {
     "JARVIS_SITUATION_BUS_INTERVAL_SECONDS", "JARVIS_SITUATION_LOG_RETENTION_DAYS",
     // WP-WIRE1b: det daglige situasjonssveipet (`situation-sweep`). `..._OWNER_TENANT` tar eierens egen person-tenant med (kun INFORM), `..._ANOMALY` gir sveipet kostnadshopp og stilnede jobber (kun informasjon).
     // Begge AV som standard (kun eksakt «on»), uavhengige av JARVIS_SITUATION_SIGNALS, api-only, ingen hemmeligheter. Vakt: `wpwire1b-env.test.ts`.
-    "JARVIS_SITUATION_OWNER_TENANT",
+    "JARVIS_SITUATION_ANOMALY", "JARVIS_SITUATION_OWNER_TENANT",
     // WP-N1 (Q-66, JARVIS-101): «begrenset»-merking av samtalehistorikken (messages.restricted) og utførelseslås for finance/finance_* mot skymodeller (Q-64 pkt 3). AV som standard (kun eksakt «on»; en annen verdi stopper oppstarten),
     // ingen hemmeligheter. Uten denne linjen når en verdi i `.env` aldri containeren og flagget ville vært stille virkningsløst (vakt: `wpn1-guard-env.test.ts`). Workeren får flagget for utførelseslåsen (se `worker` under).
     "JARVIS_RESTRICTED_CONTEXT_GUARD",

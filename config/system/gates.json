@@ -106,6 +106,7 @@
     "JARVIS_PRODUCT_USAGE_TENANT_ID": { "services": ["api"], "off": "", "full": "runtime", "note": "tenant-id til kjøringens bedriftstenant; slår på produktbruk-webhooken" },
     "JARVIS_RADAR_SOURCES": { "services": ["api"], "off": "", "waiver": "krever eksterne https-kilder (ekte nett); ingen radar-fake i testverdenen" },
     "JARVIS_RESTRICTED_CONTEXT_GUARD": { "services": ["api", "worker"], "off": "off", "full": "on" },
+    "JARVIS_SITUATION_ANOMALY": { "services": ["api"], "off": "", "full": "on", "note": "kostnadshopp og stilnede jobber i det daglige sveipet; kun informasjon til eierens tenant" },
     "JARVIS_SITUATION_FEEDBACK": { "services": ["api"], "off": "", "full": "on", "requires": ["JARVIS_SITUATION_SIGNALS=on"] },
     "JARVIS_SITUATION_HEALTH": { "services": ["api"], "off": "", "full": "on", "requires": ["JARVIS_SITUATION_SIGNALS=on"] },
     "JARVIS_SITUATION_HOME": { "services": ["api"], "off": "", "full": "on", "requires": ["JARVIS_SITUATION_SIGNALS=on"] },

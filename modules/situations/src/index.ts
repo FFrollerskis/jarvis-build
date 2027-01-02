@@ -23,8 +23,9 @@ export * from "./signals-transport.ts";
 export * from "./flags.ts";
 export * from "./tuning.ts";
 export * from "./simulation.ts";
-// WP-G4 (D-466) P2e: manglende rene anomali-detektorer (BUILT_UNWIRED: ingen leser mater dem ennå).
+// WP-G4 (D-466) P2e: rene anomali-detektorer. WP-WIRE1b: leseren `anomaly-source.ts` mater dem fra sveipet (kun med JARVIS_SITUATION_ANOMALY=on).
 export * from "./anomaly-detectors.ts";
+export * from "./anomaly-source.ts";
 // WP-G4 fiks-runde (A-HIGH-1): delt, fail-closed regel for fysiske/kritiske handlinger (bind-tid, kjøring og simulering).
 export * from "./autonomy-guard.ts";
 // WP-AUTONOMY1 (D-41): reglene for å GI autonomi gjennom produktet (identitet, risikoklasse, parametre) og typene for revisjon/gjenoppretting.

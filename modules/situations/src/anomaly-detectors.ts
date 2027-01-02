@@ -10,8 +10,8 @@ import type { SituationCandidateInput } from "./types.ts";
  * Begge er REN: ingen I/O, ingen klokke (`nowMs` injiseres), ingen modell. Resultatet er en INFORM-kandidat (ALDRI konfidens => stadiet går aldri forbi `inform`, og et autonomt ACT-løp (`suggest`) berøres ikke) med en deterministisk,
  * innholdsfattig årsakstekst (forholdstall og jobbnavn, aldri beløp). Terskler har HARDE grenser i kode (som tunbare regler, D-397: ingen selvmodifikasjon); en ugyldig verdi klemmes, aldri avvises stille.
  *
- * STATUS: `BUILT_UNWIRED` - detektorene er bygget og testet, men INGEN leser mater dem ennå (en leser mot `cost_events`/`scheduler_state` og et abonnementsfilter krever en egen eierbeslutning om hvilke tenants/jobber og
- * forventede kadenser, se runbook). Å koble dem til er `DEFERRED`; inntil da kjører de aldri i drift. Et nytt `infra`-domene-signal MÅ gjenbruke incident-nøklene, fordi den daglige sveipen løser alle åpne `infra`-situasjoner som
+ * STATUS (WP-WIRE1b): koblet bak `JARVIS_SITUATION_ANOMALY=on` (av som standard) - leseren `anomaly-source.ts` mater dem fra det daglige situasjonssveipet, KUN for eierens tenant og med api-prosessens egne jobber
+ * (worker-jobber og organisasjoner er DEFERRED, se runbook `WPWIRE1B_MEMORY_GRAPH_ANOMALY.md`). Et nytt `infra`-domene-signal MÅ gjenbruke incident-nøklene, fordi den daglige sveipen løser alle åpne `infra`-situasjoner som
  * ikke er aktive incidents (`resolveStaleForDomain`) - derfor bruker stale-jobb-kandidaten domenet `operations`.
  */
 const DAY_MS = 86_400_000;
@@ -19,6 +19,8 @@ const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export const ANOMALY_BASELINE_DAYS = 28;
 export const ANOMALY_MIN_BASELINE_DAYS = 14;
+/** Prefiksene til `detection_key` som avviksmapperne under lager (leveringsfilteret i sveipet bruker dem). */
+export const ANOMALY_KEY_PREFIXES = ["spend_anomaly:", "job_stale:"] as const;
 
 const clamp = (value: number | undefined, fallback: number, min: number, max: number): number =>
   typeof value === "number" && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;

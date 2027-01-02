@@ -7,9 +7,6 @@
       "modules/context/src/service.ts",
       "modules/context/src/types.ts"
     ] },
-    { "id": "anomaly-detectors", "kind": "unwired", "reason": "Detektorene for kostnadstopp og stillestående jobb er bygget og testet, men ingen kilde i drift kaller dem.", "owner_wp": "UNASSIGNED", "expires": "2027-03-31", "files": [
-      "modules/situations/src/anomaly-detectors.ts"
-    ] },
     { "id": "capability-registry", "kind": "unwired", "reason": "Registeret over lærte evner er bygget (del a), men ingen tjeneste eller gateway-hook bruker det; kobling venter på neste del.", "owner_wp": "WP-EV18b", "expires": "2027-06-30", "files": [
       "modules/capability-registry/src/drift.ts",
       "modules/capability-registry/src/errors.ts",

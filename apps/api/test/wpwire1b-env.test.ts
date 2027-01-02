@@ -15,7 +15,8 @@ const raw = (path: string): string => readFileSync(join(ROOT, path), "utf8");
 const code = (source: string): string => source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/[^\n]*/g, "$1");
 const FLAGS: Array<{ name: string; services: string[]; readIn: string[] }> = [
   { name: "JARVIS_MEMORY_LINKS", services: ["api", "worker"], readIn: ["apps/api/src/main.ts", "apps/api/src/worker-main.ts"] },
-  { name: "JARVIS_SITUATION_OWNER_TENANT", services: ["api"], readIn: ["apps/api/src/main.ts"] }
+  { name: "JARVIS_SITUATION_OWNER_TENANT", services: ["api"], readIn: ["apps/api/src/main.ts"] },
+  { name: "JARVIS_SITUATION_ANOMALY", services: ["api"], readIn: ["apps/api/src/main.ts"] }
 ];
 
 describe("de nye flaggene: riktig container, compose (tom = av) og `.env.example` (kommentert, AV)", () => {

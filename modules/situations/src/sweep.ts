@@ -4,10 +4,11 @@ import type { IdentityContext, MemorySpace } from "@jarvis/contracts";
 import type { BusinessOpenLoop } from "@jarvis/business";
 import type { Incident } from "@jarvis/incidents";
 import type { ToolGateway } from "@jarvis/tool-gateway";
+import { ANOMALY_KEY_PREFIXES } from "./anomaly-detectors.ts";
 import { INFRA_DOMAIN, isActiveIncidentStatus, mapIncidentToCandidate } from "./infra-incident-bridge.ts";
 import { mapOpenLoopToCandidate } from "./open-loop-bridge.ts";
 import { SituationDetectionKeyConflictError, type SituationEngine } from "./service.ts";
-import type { AutoActResult, InformDeliveryResult } from "./types.ts";
+import type { AutoActResult, InformDeliveryResult, SituationCandidateInput } from "./types.ts";
 
 /**
  * UA-10 P1 AKTIVERING (D-160): den periodiske sveipen som gjør motoren
@@ -48,10 +49,18 @@ export interface IncidentReader {
   listIncidents(tenantId: string, memorySpace: MemorySpace, status: "all"): Promise<Incident[]>;
 }
 
+/** WP-WIRE1b: avvikskilden (kostnadshopp og stilnede jobber) for ÉN tenant, eierens. `createAnomalySource()` er den ekte; kun informasjon. */
+export interface AnomalyReader {
+  readonly tenantId: string;
+  candidates(memorySpace: MemorySpace, nowMs: number): Promise<SituationCandidateInput[]>;
+}
+
 export interface SituationSweepDeps {
   openLoops: OpenLoopReader;
   /** D-195: FRAVÆR = infra-steget hoppes helt over (ingest OG resolve) - identisk oppførsel med sveipet FØR denne slicen. */
   incidents?: IncidentReader;
+  /** WP-WIRE1b: avvikssteget kjører kun for `anomalies.tenantId`. UTELATT = uendret. */
+  anomalies?: AnomalyReader;
   engine: SituationEngine;
   gateway: ToolGateway;
   /** Identiteten leveranse og auto-ACT kjører under - MÅ ha `tenant_id`/`memory_space_id` lik sveipens (motoren avviser ellers, fail-closed). */
@@ -75,16 +84,46 @@ export interface SituationSweepResult {
 const emptyDelivery = (): InformDeliveryResult => ({ delivered: 0, reconciled_from_evidence: 0, pending: 0, evidence_mismatch: 0, deferred: 0, paused: 0 });
 const emptyAutoAct = (): AutoActResult => ({ attempted: 0, succeeded: 0, denied: 0, skipped: 0 });
 const describe = (err: unknown): string => (err instanceof Error ? `${err.name}:${err.message.slice(0, 120)}` : "unknown_error");
+const emptyResult = (): SituationSweepResult => ({ ingested: 0, identity_conflicts: 0, resolved_from_source: 0, delivery: emptyDelivery(), auto_act: emptyAutoAct(), errors: [] });
+
+/** WP-WIRE1b: avvikskandidatene for eierens tenant, vurdert av motoren som alle andre (INFORM, domenepause og stille-regler gjelder). Aldri resolve: en avvikssituasjon lukkes av eieren. */
+async function ingestAnomalies(tenantId: string, memorySpace: MemorySpace, deps: SituationSweepDeps, result: SituationSweepResult, nowMs: number): Promise<void> {
+  if (!deps.anomalies || deps.anomalies.tenantId !== tenantId) return;
+  try {
+    for (const candidate of await deps.anomalies.candidates(memorySpace, nowMs)) {
+      try {
+        await deps.engine.evaluateCandidate(tenantId, memorySpace, candidate, nowMs);
+        result.ingested += 1;
+      } catch (err) {
+        if (err instanceof SituationDetectionKeyConflictError) {
+          result.identity_conflicts += 1;
+        } else {
+          result.errors.push(`anomaly_ingest:${candidate.detection_key}:${describe(err)}`);
+        }
+      }
+    }
+  } catch (err) {
+    result.errors.push(`anomaly:${describe(err)}`);
+  }
+}
+
+/**
+ * WP-WIRE1b: eierens tenant når den KUN er med for avvik (`JARVIS_SITUATION_ANOMALY` uten `JARVIS_SITUATION_OWNER_TENANT`): vurder avvikene og lever kun varslene for dem. Ingen åpne løkker, ingen hendelser,
+ * ingen resolve, ingen auto-ACT.
+ */
+async function runAnomalyOnly(tenantId: string, memorySpace: MemorySpace, deps: SituationSweepDeps): Promise<SituationSweepResult> {
+  const result = emptyResult();
+  await ingestAnomalies(tenantId, memorySpace, deps, result, (deps.now ?? Date.now)());
+  try {
+    result.delivery = await deps.engine.deliverPendingInformNotifications(tenantId, memorySpace, deps.gateway, deps.identity, { detectionKeyPrefixes: ANOMALY_KEY_PREFIXES });
+  } catch (err) {
+    result.errors.push(`deliver:${describe(err)}`);
+  }
+  return result;
+}
 
 export async function runSituationSweep(tenantId: string, memorySpace: MemorySpace, deps: SituationSweepDeps): Promise<SituationSweepResult> {
-  const result: SituationSweepResult = {
-    ingested: 0,
-    identity_conflicts: 0,
-    resolved_from_source: 0,
-    delivery: emptyDelivery(),
-    auto_act: emptyAutoAct(),
-    errors: []
-  };
+  const result = emptyResult();
   const now = deps.now ?? Date.now;
 
   // 1. INGEST
@@ -151,6 +190,9 @@ export async function runSituationSweep(tenantId: string, memorySpace: MemorySpa
       result.errors.push(`infra:${describe(err)}`);
     }
   }
+
+  // 1c. AVVIK (WP-WIRE1b) - kun eierens tenant, kun informasjon.
+  await ingestAnomalies(tenantId, memorySpace, deps, result, now());
 
   // 3. DELIVER
   try {
@@ -266,6 +308,10 @@ export interface SituationSweepAllDeps {
    * `JARVIS_SITUATION_OWNER_TENANT=on`. Legges tenanten til her (den er ikke alt en business-tenant), får den samme vurdering, samme INFORM-vei, domenepause og stille-regler, men ALDRI auto-ACT fra sveipet: kun varsel.
    */
   ownerTenant?: string;
+  /**
+   * WP-WIRE1b: avvikskilden (`JARVIS_SITUATION_ANOMALY=on`). Uten `ownerTenant` går sveipet kun over business-tenants: da får kildens tenant et eget, snevert avvikssteg i SAMME daglige jobb (kun avvik og varslene for dem).
+   */
+  anomalies?: AnomalyReader;
   memorySpace?: MemorySpace;
   now?: () => number;
 }
@@ -274,25 +320,30 @@ export async function runSituationSweepForAllTenants(pool: pg.Pool, deps: Situat
   const memorySpace = deps.memorySpace ?? "business";
   // WP-MC9: fan-out per org. Situasjonene leveres til EIEREN med eierens identitet og kan bruke modellhjelp, så en ekstern org tas ikke med i `enforce`: den får ingen resultatrad, og
   // `assertSituationSweepHealthy` ser et friskt sveip (en policy-ekskludert org er IKKE en feil). En org uten lesbare fakta (`org_facts_unavailable`) blir stående i listen og får en feilrad under (D-442).
-  let ownerAdded = false;
+  // Tenanter UTENOM business-katalogen (eierens egen): tatt med for hele sveipet (`ownerTenant`) eller kun for avvik (`anomalies`). Legges inn i listen, så org-runtime-avgjørelsen gjelder dem som de andre.
+  let added: string[] = [];
   const tenantIds = await sweepTargets("situation-sweep", async () => {
     const business = await listBusinessTenantIds(pool, 200);
-    ownerAdded = deps.ownerTenant !== undefined && !business.includes(deps.ownerTenant);
-    return ownerAdded ? [...business, deps.ownerTenant as string] : business;
+    const extra = [deps.ownerTenant, deps.anomalies?.tenantId].filter((tenantId): tenantId is string => tenantId !== undefined && !business.includes(tenantId));
+    added = [...new Set(extra)];
+    return [...business, ...added];
   });
   const results: Record<string, SituationSweepResult> = {};
   for (const tenantId of tenantIds) {
     try {
       await inOrgRuntime("situation-sweep", tenantId, async () => {
-        const swept = await runSituationSweep(tenantId, memorySpace, {
+        const extra = added.includes(tenantId);
+        const sweepDeps: SituationSweepDeps = {
           openLoops: deps.openLoops,
           ...(deps.incidents ? { incidents: deps.incidents } : {}),
+          ...(deps.anomalies ? { anomalies: deps.anomalies } : {}),
           engine: deps.engine,
           gateway: deps.gateway,
           identity: deps.identityFor(tenantId, memorySpace),
-          ...(ownerAdded && tenantId === deps.ownerTenant ? { autoAct: false } : {}),
+          ...(extra ? { autoAct: false } : {}),
           ...(deps.now ? { now: deps.now } : {})
-        });
+        };
+        const swept = extra && tenantId !== deps.ownerTenant ? await runAnomalyOnly(tenantId, memorySpace, sweepDeps) : await runSituationSweep(tenantId, memorySpace, sweepDeps);
         const blocked = swept.delivery.blocked ?? 0;
         if (blocked > 0 && deps.ownerTenants !== undefined && !deps.ownerTenants.includes(tenantId)) {
           delete swept.delivery.blocked;

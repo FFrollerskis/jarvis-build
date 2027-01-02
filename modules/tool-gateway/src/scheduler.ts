@@ -71,6 +71,15 @@ export interface ScheduledRun extends RunCorrelation {
   instance_id: string;
 }
 
+/**
+ * WP-WIRE1b: sammensetningen kan observere hvilke daglige jobber prosessen FAKTISK registrerer (`start()`), uten at hvert kallsted må endres (avvikssteget varsler kun om egne, registrerte jobber). Én observatør,
+ * satt før første `start()`. Ingen observatør = ingen forskjell.
+ */
+let startObserver: ((jobName: string) => void) | null = null;
+export function observeDailySchedulerStarts(observer: ((jobName: string) => void) | null): void {
+  startObserver = observer;
+}
+
 export class DailyScheduler {
   readonly instanceId = `sched-${randomUUID().slice(0, 8)}`;
   constructor(
@@ -174,6 +183,7 @@ export class DailyScheduler {
    * WP-SECFIX4b: `{ skipped: "kill_switch_unreadable" }` (bremsen kunne ikke leses) avslutter dagen på samme måte, men med egen markør.
    */
   start(deliver: (run: ScheduledRun) => Promise<void | ScheduledSkip>, intervalMs = 60_000, heartbeatMs = 60_000): NodeJS.Timeout {
+    startObserver?.(this.jobName);
     const timer = setInterval(() => void (async () => {
       const run = await this.claimTodayRun();
       if (run !== null) {

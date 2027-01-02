@@ -1697,13 +1697,16 @@ export class SituationEngine {
     tenantId: string,
     memorySpace: MemorySpace,
     gateway: ToolGateway,
-    identity: IdentityContext
+    identity: IdentityContext,
+    // WP-WIRE1b: snevrer leveringen til situasjoner med et av disse nøkkelprefiksene (avvikssteget for en tenant sveipet ellers ikke går over). Eiervarslene om auto-ACT-tak og hengende ACT hører ikke til og sendes ikke. UTELATT = alt.
+    scope?: { readonly detectionKeyPrefixes: readonly string[] }
   ): Promise<InformDeliveryResult> {
     if (identity.tenant_id !== tenantId || identity.memory_space_id !== memorySpace) {
       throw new SituationActScopeMismatchError(tenantId, memorySpace, identity.tenant_id, identity.memory_space_id);
     }
     const result: InformDeliveryResult = { delivered: 0, reconciled_from_evidence: 0, pending: 0, evidence_mismatch: 0, deferred: 0, paused: 0 };
-    const allPending = await this.listPendingInformNotifications(tenantId, memorySpace);
+    const listed = await this.listPendingInformNotifications(tenantId, memorySpace);
+    const allPending = scope === undefined ? listed : listed.filter((item) => scope.detectionKeyPrefixes.some((prefix) => item.situation.detection_key.startsWith(prefix)));
     // D-396 (JARVIS-085): (1) en pause (`pause_all`/domene) stoppet tidligere KUN ACT - varsler gikk videre; nå hoppes pausede domener over (durabel DB-sjekk).
     const pausedRows = await withMemoryTransaction(this.pool, tenantId, [memorySpace], async (client) => {
       const { rows } = await client.query(`SELECT domain FROM situation_domain_pauses`);
@@ -1775,8 +1778,10 @@ export class SituationEngine {
       }
     }
     if (held.length > 0) await this.deliverHeldSummary(tenantId, memorySpace, gateway, identity, held, result);
-    await this.deliverAutoActCapNotices(tenantId, memorySpace, gateway, identity, result);
-    await this.deliverStuckActNotices(tenantId, memorySpace, gateway, identity, result);
+    if (scope === undefined) {
+      await this.deliverAutoActCapNotices(tenantId, memorySpace, gateway, identity, result);
+      await this.deliverStuckActNotices(tenantId, memorySpace, gateway, identity, result);
+    }
     return result;
   }
 

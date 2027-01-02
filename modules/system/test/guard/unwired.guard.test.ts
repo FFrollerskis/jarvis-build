@@ -20,8 +20,9 @@ import { SYNTHETIC_RULES, syntheticWaiver } from "../support/synthetic.ts";
  * Ny verdi: testfeilen viser den beregnede.
  */
 const PINNED = {
-  waivedFiles: 108,
-  waivedFilesDigest: "2a3c0e3b9f7467ae448ea47bf364968cfac79ef085bc93990a27a5ee933a4619",
+  // WP-WIRE1b: anomali-detektorene leses nå av sveipets avvikskilde (bak JARVIS_SITUATION_ANOMALY): 108 -> 107.
+  waivedFiles: 107,
+  waivedFilesDigest: "3acdf8795d9f1ef829f135e3135e6db3b880c0eb79a5d56549a945ac22d62f49",
   components: 14,
   componentsDigest: "4b701c3403951cd7598d8b75f0274ff4c22bf9c7240b9ad789b2e1b866cfbb6b"
 };

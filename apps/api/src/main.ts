@@ -118,7 +118,7 @@ import {
   KnowledgeSearchTransport, knowledgeToolDefinitions,
   MODEL_SURFACE_ALLOWLIST, MODEL_SURFACE_QUARANTINE_WRITES, resolveModelToolSurface, PgGithubRateLimitStore,
   PgTelegramOffsetStore, TelegramCommandPoller, createTurnContext, viewWithoutOwnerMessage, jobIdentityFor, telegramClassDNotifier, TelegramTransport, SlackTransport, DiscordTransport, TwilioTransport, BraveSearchTransport, SentryTransport, GoogleMapsTransport, GoogleSheetsTransport, TavilyTransport, ExaTransport, GooglePlacesTransport, GoogleRoutesTransport, GrafanaTransport, PrometheusTransport, DropboxTransport, NotionTransport, OneDriveTransport, MicrosoftOutlookTransport, N8nTransport, SpotifyTransport, WhatsAppTransport, MakeTransport, OpenAIImagesTransport, TelnyxTransport, RunwayTransport, KlingTransport, GoogleVeoTransport, HiggsfieldTransport, TodoistTransport, TrelloTransport, JiraTransport, LinearTransport, HubSpotTransport, PipedriveTransport, ToolGateway, VercelTransport, HomeAssistantTransport, MicrosoftGraphAuth, homeAssistantTools, buildStatusSource, calendarSource, driveTransportsIfConfigured,
-  assertRequestDigestModeValid, emailSource, firstWaveTools, parseDockerMutationTargets, parseGceMutationTargets, parseLedgerReconcileConfig, runLedgerReconcileForAllTenants, splitTextForMessages, OWNER_STEP_UP_CHANNELS, tasksSource, schedulerSource, DailyScheduler, runConnectorHealthSweep,
+  assertRequestDigestModeValid, emailSource, firstWaveTools, parseDockerMutationTargets, parseGceMutationTargets, parseLedgerReconcileConfig, runLedgerReconcileForAllTenants, splitTextForMessages, OWNER_STEP_UP_CHANNELS, tasksSource, schedulerSource, DailyScheduler, observeDailySchedulerStarts,runConnectorHealthSweep,
   CONNECTOR_REGISTRY, FORBIDDEN_MODEL_TOOL_IDS, listConnectorStatus, ownerStopSnapshotOf,
   CloudflareTransport, INFRA_GATED_TOOL_IDS, cloudControlToolDefinitions, parseCloudflareMutationZones,
   InfisicalTransport, LangfuseTransport, PostgresOpsTransport, parseInfisicalRotationIds, parsePostgresOpsConfig,
@@ -140,7 +140,7 @@ import { HealthService, runHealthRetentionSweepForAllTenants } from "@jarvis/hea
 import { DEFAULT_RETENTION_DAYS as VISION_DEFAULT_RETENTION_DAYS, DEFAULT_SNAPSHOT_RETENTION_DAYS as VISION_DEFAULT_SNAPSHOT_RETENTION_DAYS, VisionService, runVisionRetentionSweepForAllTenants } from "@jarvis/vision";
 import { buildVisionRuntime, verifyVisionEndpoints, visionAdapterFromEnv, visionFlagsFromEnv, type VisionRuntime } from "./vision-runtime.ts";
 import {
-  DomainPauseRegistry, SituationEngine, SituationsTransport, assertSituationSweepHealthy, runSituationSweepForAllTenants,
+  DomainPauseRegistry, SituationEngine, SituationsTransport, assertSituationSweepHealthy, createAnomalySource, runSituationSweepForAllTenants,
   situationsToolDefinitions
 } from "@jarvis/situations";
 import { createSituationSignalsWiring } from "./situation-signals-wiring.ts";
@@ -864,6 +864,10 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // SAMME ene register-løkke, aldri en parallell registreringsvei.
   const situationDomainPauses = new DomainPauseRegistry(pool, { owner_person_id: ownerIdentity.person_id });
   await situationDomainPauses.restore();
+  // WP-WIRE1b: avvikssteget i situasjonssveipet varsler kun om daglige jobber DENNE prosessen faktisk registrerer. Observatøren settes FØR første `DailyScheduler.start()` og kun med flagget (eksakt «on»).
+  const situationAnomalies = flagOn(process.env, "JARVIS_SITUATION_ANOMALY");
+  const anomalyJobNames: string[] = [];
+  if (situationAnomalies) observeDailySchedulerStarts((jobName) => anomalyJobNames.push(jobName));
   // WP-G4b K1 (D-484): bindbarhet til autonom ACT er en egenskap på verktøydefinisjonen (default-deny). Bind-tid-vakten slår opp i SAMME register som utfører handlingen (`toolGateway.get`); kjøringstid-vakten bruker gatewayen den får.
   // WP-H3 (N6): tilbakekallets revisjonsrad skrives i SAMME transaksjon som slettingen - kun med JARVIS_CONTROL_AUTONOMY_REVOKE=on (flagget AV = motoren er uendret fra main).
   const situationEngine = new SituationEngine(pool, situationDomainPauses, { owner_person_id: ownerIdentity.person_id }, {
@@ -2243,6 +2247,8 @@ porter: se docs/RUNTIME_GATES.md`;
     }),
     // WP-WIRE1b: uten flagget går sveipet kun over business-tenants, så eierens egen person-tenant får aldri varsler fra det (hendelsesprodusentene skriver dit). KUN eksakt «on»; AV = uendret.
     ...(flagOn(process.env, "JARVIS_SITUATION_OWNER_TENANT") ? { ownerTenant: owner.tenant_id } : {}),
+    // WP-WIRE1b: kostnadshopp og stilnede jobber (kun informasjon, kun eierens tenant, kun denne prosessens jobber). AV = uendret.
+    ...(situationAnomalies ? { anomalies: createAnomalySource({ pool, tenantId: owner.tenant_id, jobNames: () => anomalyJobNames }) } : {}),
     ownerTenants
   }).then(assertSituationSweepHealthy));
   // WP-G4 (D-466): hendelsesløperen starter KUN med hovedbryteren på (ingen effekt ellers). Første tikk etter ett intervall; eier-kontrollene (kill switch, pause) gjelder per tikk.

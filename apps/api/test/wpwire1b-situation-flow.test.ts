@@ -22,6 +22,7 @@ const OWN = "tenant-w1bsit-own";
 const ORG = "tenant-w1bsit-org";
 const DB_NAME = "jarvis_w1bsit";
 const RT_USER = "jarvis_w1bsit_rt";
+const DAY_MS = 86_400_000;
 const RT_PW = `rt-${randomBytes(9).toString("hex")}`;
 
 let stopDb: (() => Promise<void>) | undefined;
@@ -156,5 +157,53 @@ describe("det daglige situasjonssveipet og eierens egen tenant (ekte main.ts)", 
     await until("sveipet (verdi «true»)", sweepCompleted);
     expect(await situations(OWN)).toEqual([]);
     await stopApi(odd);
+  });
+
+  it("avvik: AV gir ingenting; PÅ (uten eiertenant-flagget) gir ett varsel for kostnadshopp og ett for den stilnede jobben, andre tenanters kostnader teller aldri, og en ny kjøring gir ingen duplikat", { timeout: 400_000 }, async () => {
+    await admin.query("DELETE FROM situations");
+    await admin.query("DELETE FROM scheduler_state");
+    const noon = (daysAgo: number): string => `${new Date(Date.now() - daysAgo * DAY_MS).toISOString().slice(0, 10)}T12:00:00Z`;
+    const cost = (tenant: string, daysAgo: number, ore: number) => admin.query("INSERT INTO cost_events (tenant_id, kind, amount_ore, at) VALUES ($1, 'model:test', $2, $3)", [tenant, ore, noon(daysAgo)]);
+    for (let day = 2; day <= 26; day += 1) await cost(OWN, day, 1_000);
+    await cost(OWN, 1, 50_000);
+    // Organisasjonens kostnader er mye større: teller de med i eierens serie, blir det verken en vanlig dag eller et hopp.
+    for (let day = 1; day <= 26; day += 1) await cost(ORG, day, 10_000_000);
+    const oslo = (daysAgo: number): string => new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Oslo" }).format(new Date(Date.now() - daysAgo * DAY_MS));
+    const job = (name: string, daysAgo: number) =>
+      admin.query("INSERT INTO scheduler_state (job_name, run_date, claimed_by, completed_at) VALUES ($1, $2, 'seed', now() - make_interval(days => $3::int))", [name, oslo(daysAgo), daysAgo]);
+    await job("business-open-loop-sweep", 3); // stilnet: sist fullført for tre døgn siden
+    await job("memory-retention-sweep", 2); // andre jobber kjørte døgnene etter (prosessen var oppe)
+    await job("memory-retention-sweep", 1);
+    await job("wire1b-ukjent-jobb", 9); // aldri registrert av prosessen
+    // Den stilnede jobben får ikke kjøre i dag (forsøkene er brukt opp), så den forblir stilnet gjennom hele testen.
+    await admin.query("INSERT INTO scheduler_state (job_name, run_date, claimed_by, attempts) VALUES ('business-open-loop-sweep', $1, 'seed', 4)", [oslo(0)]);
+
+    const anomalies = (messages: string[]): string[] => messages.filter((m) => m.includes("AI-bruken") || m.includes("har ikke fullført"));
+    const startCount = (await sent()).length;
+    const off = await startApi({});
+    await until("sveipet (avvik av)", sweepCompleted);
+    expect((await situations(OWN)).filter((s) => s.detection_key.startsWith("spend_anomaly:") || s.detection_key.startsWith("job_stale:"))).toEqual([]);
+    expect(anomalies((await sent()).slice(startCount))).toEqual([]);
+    await stopApi(off);
+
+    await rerun();
+    const on = await startApi({ JARVIS_SITUATION_ANOMALY: "on" });
+    await until("sveipet (avvik på)", sweepCompleted);
+    const messages = anomalies((await sent()).slice(startCount));
+    expect(messages).toHaveLength(2);
+    expect(messages.filter((m) => m.includes("AI-bruken") && m.includes("ganger høyere"))).toHaveLength(1);
+    expect(messages.filter((m) => m.includes("«business-open-loop-sweep»") && m.includes("72 timer"))).toHaveLength(1);
+    for (const m of messages) expect(m, "ingen beløp i teksten").not.toMatch(/50\s?000|500[,.]00| øre| kr\b|NOK/i);
+    const own = await situations(OWN);
+    expect(own.map((s) => [s.domain, s.delivered])).toEqual([["operations", true], ["spend", true]]);
+    expect(own.map((s) => s.detection_key.split(":")[0]).sort()).toEqual(["job_stale", "spend_anomaly"]);
+    // Uten eiertenant-flagget: eierens åpne løkke og hendelse røres ikke (kun avvikssteget).
+    expect((await sent()).slice(startCount).filter((m) => m.includes("merke-person") || m.includes("merke-hendelse"))).toEqual([]);
+
+    const before = (await sent()).length;
+    await rerun();
+    await until("sveipet en gang til", sweepCompleted);
+    expect((await sent()).length).toBe(before);
+    await stopApi(on);
   });
 });
