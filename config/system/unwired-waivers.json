@@ -125,7 +125,6 @@
     ] },
     { "id": "self-modification-frozen", "kind": "frozen", "reason": "Selvendring er frosset (D-397): ingen produksjonsvei får konstruere eller registrere disse.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31", "files": [
       "modules/self-modification/src/budget-lock.ts",
-      "modules/self-modification/src/evolution/diff-paths.ts",
       "modules/self-modification/src/evolution/expression-state.ts",
       "modules/self-modification/src/evolution/migration-gate.ts",
       "modules/self-modification/src/evolution/personality.ts",
