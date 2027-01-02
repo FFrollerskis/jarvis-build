@@ -33,10 +33,6 @@
       "modules/commitments/src/service.ts",
       "modules/commitments/src/store.ts"
     ] },
-    { "id": "event-envelope-outbox", "kind": "unwired", "reason": "Hendelseskonvolutt v2 og utboks er bygget, men ingen produsent eller konsument er koblet i drift.", "owner_wp": "WP-DX1b", "expires": "2027-06-30", "files": [
-      "modules/core/src/services/event-outbox.ts",
-      "packages/contracts/src/event-v2.ts"
-    ] },
     { "id": "ci-contracts", "kind": "unwired", "reason": "Fasevakten for læringslaget er ren data uten kjørende bruker (oppgavefamiliene brukes nå av erfaringsregisteret).", "owner_wp": "WP-CI1a", "expires": "2027-06-30", "files": [
       "packages/contracts/src/learning-phases.ts"
     ] },
@@ -170,7 +166,6 @@
   "components": [
     { "id": "client.mobile", "reason": "Swift-klienten har ikke bygg eller utrulling i dette repoet; ingen importgraf kan bevise at den er koblet.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31" },
     { "id": "core.erasure", "reason": "Programindeksen fører slettetjenesten som ikke koblet, men den kobles i main.ts bak flagg: indeksen er foreldet og må oppdateres.", "owner_wp": "UNASSIGNED", "expires": "2027-03-31" },
-    { "id": "core.event-transport", "reason": "Hendelseskonvolutt v2 og utboks har ingen produsenter eller konsumenter i drift.", "owner_wp": "WP-DX1b", "expires": "2027-06-30" },
     { "id": "dx.correlation", "reason": "Typene og hjelperne importeres, men ingen kallsted stempler korrelasjon (trace/span) ennå.", "owner_wp": "WP-DX1b", "expires": "2027-06-30" },
     { "id": "dx.error-codes", "reason": "Katalogen importeres av kontraktene, men ingen kjørende kodevei bruker kodene ennå.", "owner_wp": "UNASSIGNED", "expires": "2027-12-31" },
     { "id": "ev.capability-registry", "reason": "Registeret over lærte evner er bygget, men ikke koblet til gateway eller tjeneste.", "owner_wp": "WP-EV18b", "expires": "2027-06-30" },

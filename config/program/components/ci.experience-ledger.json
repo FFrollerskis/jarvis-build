@@ -19,8 +19,8 @@
     "files": [
       "modules/learning/src/index.ts"
     ],
-    "fingerprint": "sha256:eb141ffec041002e63277eb61a0dedb700539c61d96e26b2cfe17596ef5191f5",
-    "changed_at": "2026-12-30T23:36:26.278Z"
+    "fingerprint": "sha256:b2b02839597122e1b6c307ac759e4954b7a23dbc5fb2970a9af9b396fd9dba60",
+    "changed_at": "2027-01-01T21:40:38.000Z"
   },
   "code_paths": [
     "modules/learning"
@@ -174,7 +174,7 @@
     },
     {
       "wp": "WP-CI1b",
-      "note": "Verifiserte utfall fra ev.outcome-ledger (EV-11) i tillegg til kildenes egne utfall, produsenter for de øvrige hendelsene i events_in og skjermflate for eierens innsyn og glemming.",
+      "note": "Levert og av (flagg): eierrettelsen, eierflaten og flytbevisene. Gjenstår: verifiserte utfall fra ev.outcome-ledger (EV-11) når resultatboken kan kobles til en jobb eller utførelse, produsenter for de øvrige hendelsene i events_in, og registrert evidens.",
       "reserved_migrations": []
     }
   ],
@@ -183,6 +183,7 @@
     "Utfallsevidens (tidligere planlagt som ci_outcome_evidence) eies av ev.outcome-ledger (EV-11); erfaringsregisteret eier ingen egen utfallstabell. Lesing via leseporten OutcomeLedgerReader er ikke koblet ennå (utfallet følger kildeledgerens eget utfall).",
     "Koblet i api-prosessen bak JARVIS_CI_EXPERIENCE (av som standard); ikke kjøretidsverifisert på NAS.",
     "events_in er hele det planlagte abonnementet; bare CorrectionReceived leses i dag (kildene er ellers verktøyledgeren, jobbene og signalloggen).",
+    "WP-CI1b: eierens «dette stemmer ikke» produserer CorrectionReceived i apps/api (hendelsestypen eies av core.event-transport); erfaringen og utfallet endres aldri. Runbook: docs/runbooks/WPCI1B_EXPERIENCE_CORRECTIONS.md.",
     "Fasevakten krever mc.org-authority for CI-1. Den er fortsatt planlagt, så programindeksen melder ett kjent funn i rapportmodus (dependency_on_planned) til den er bygd; baselinen kan ikke utvides."
   ]
 }

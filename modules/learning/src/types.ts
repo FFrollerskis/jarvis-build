@@ -48,15 +48,22 @@ export interface SignalFacts {
 
 /** Revisjonshendelsene modulen ber om å få skrevet: kun id-er og tellere, aldri innhold. */
 export interface ExperienceAuditEvent {
-  readonly type: "ci.projection" | "ci.experience_forgotten" | "ci.retention_purged";
+  readonly type: "ci.projection" | "ci.experience_forgotten" | "ci.experience_corrected" | "ci.retention_purged";
   readonly counts: Readonly<Record<string, number>>;
   readonly experience_id?: string;
   readonly actor_person_id?: string;
+  /** WP-CI1b (rettelsen): kun referanser - hendelsen, sporet, eierens økt og erfaringens jobb. */
+  readonly event_id?: string;
+  readonly trace_id?: string;
+  readonly session_id?: string;
+  readonly task_id?: string;
 }
 
 export interface ExperiencePorts {
   toolFacts(toolId: string, action: string): ToolFacts | undefined;
   taskFacts(contract: unknown): TaskFacts;
+  /** Har jobbens svar eller feiltekst strengt fortrolig innhold (samme klassifisering som jobblisten)? Teksten leses kun i minnet: den lagres, logges og returneres aldri. Kan den ikke klassifiseres: `true`. */
+  jobContentRestricted(job: { result: unknown; last_error: string | null }): boolean;
   signalFacts(signal: { source: string; event_type: string; domain: string; memory_space: string }): SignalFacts;
   /** Sensitivitetsgulvet området i seg selv gir (samme regel som modellgatewayen). */
   spaceSensitivity(space: LearningSpace): DataSensitivity;
@@ -90,10 +97,12 @@ export interface ProjectionReport {
   suppressed: number;
   missed: number;
   deltas: number;
+  /** Lagrede erfaringer trukket tilbake fordi jobben er merket begrenset. */
+  withdrawn: number;
   /** Rader som feilet forbigående og prøves igjen neste runde. */
   failed: number;
 }
 
 export function emptyReport(): ProjectionReport {
-  return { captured: 0, upgraded: 0, excluded_restricted: 0, excluded_untrusted: 0, space_unknown: 0, invalid: 0, suppressed: 0, missed: 0, deltas: 0, failed: 0 };
+  return { captured: 0, upgraded: 0, excluded_restricted: 0, excluded_untrusted: 0, space_unknown: 0, invalid: 0, suppressed: 0, missed: 0, deltas: 0, withdrawn: 0, failed: 0 };
 }

@@ -1825,10 +1825,10 @@ async function buildDeps(): Promise<ApiDeps | undefined> {
   // WP-UI1 (UI1a): eier-flaten (`GET /owner` og `POST /owner/surfaces`), api-only og DORMANT. Uten `JARVIS_OWNER_UI=on` bygges ingenting (identisk med main). Begge flaggene er bundet til step-up-kanalbindingen (gruppen `owner_ui`): wiringen leser `stepUpGate.env` (aldri `process.env`), så de har INGEN effekt uten `JARVIS_STEPUP_CHANNEL_BINDING=enforce`.
   // WP-UI1 (UI1b): syn-flaten kun når `/vision/*` er montert (`visionRuntime`); ledger-rutene monteres alltid (`toolLedger` under), så ledger-flaten har ingen egen forutsetning.
   const ownerUiVision = visionRuntime === null ? null : { status: visionRuntime.api.status !== undefined, retention: visionRuntime.api.retention !== undefined };
-  const ownerUi = createOwnerUiWiring({ env: stepUpGate.env, situations: situationSignals.api !== null ? { tools: situationSignals.tools, feedback: situationSignals.api.feedback !== undefined } : null, vision: ownerUiVision, ledger: true });
-  if (ownerUi.log) (ownerUi.state === "on" ? console.log : console.error)(JSON.stringify(ownerUi.log));
-  // WP-CI1a (HF6 CI-1): erfaringsregisteret (passiv fangst av referanser og lukkede trekk) med prosjektoren (under nødbremsen) og oppryddingen (kun sletting av utløpte rader). AV uten `JARVIS_CI_EXPERIENCE=true` (ingen porter, timere, ruter eller databasekall); en ukjent verdi stopper oppstarten.
+  // WP-CI1a (HF6 CI-1): erfaringsregisteret (passiv fangst av referanser og lukkede trekk) med prosjektoren (under nødbremsen) og oppryddingen (kun sletting av utløpte rader). AV uten `JARVIS_CI_EXPERIENCE=true` (ingen porter, timere, ruter eller databasekall); en ukjent verdi stopper oppstarten. Startes FØR eier-flaten, som viser flaten `experience` kun når registeret er montert (WP-CI1b).
   const experienceLedger = startExperienceLedger({ pool, env: process.env, gateway: toolGateway, killSwitch, tenantId: owner.tenant_id });
+  const ownerUi = createOwnerUiWiring({ env: stepUpGate.env, situations: situationSignals.api !== null ? { tools: situationSignals.tools, feedback: situationSignals.api.feedback !== undefined } : null, vision: ownerUiVision, ledger: true, experience: experienceLedger !== undefined });
+  if (ownerUi.log) (ownerUi.state === "on" ? console.log : console.error)(JSON.stringify(ownerUi.log));
   // WP-JX7a (HF5 JX-7a): kunnskapshull fra pålitelige signaler (passiv deteksjon under nødbremsen, opprydding og eierens innsynsflate). AV uten `JARVIS_KNOWLEDGE_GAP=on` (ingen porter, timere, ruter, logglinjer eller databasekall).
   const knowledgeGaps = startKnowledgeGaps({ pool, env: process.env, gateway: toolGateway, killSwitch, tenantId: owner.tenant_id, ownerPersonId: owner.owner_person_id });
   const deps: ApiDeps = {

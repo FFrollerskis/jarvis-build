@@ -16,6 +16,8 @@ export interface OwnerUiWiringOptions {
   readonly vision?: OwnerUiDomainInputs["vision"];
   /** `true` = `/tool-ledger/*` er montert. */
   readonly ledger?: OwnerUiDomainInputs["ledger"];
+  /** `true` = `/owner/experience-ledger*` er montert (erfaringsregisteret er startet). */
+  readonly experience?: OwnerUiDomainInputs["experience"];
 }
 
 export interface OwnerUiWiring {
@@ -34,7 +36,7 @@ export function createOwnerUiWiring(options: OwnerUiWiringOptions): OwnerUiWirin
       ? { state: "invalid_flag", api: null, log: { msg: "owner_ui_invalid_flag", flag: OWNER_UI_FLAG, detail: "verdien er ikke `on` eller `off`; tolket som AV" } }
       : { state: "off", api: null, log: null };
   }
-  const built = buildOwnerUiApi(flags, { situations: options.situations, vision: options.vision ?? null, ledger: options.ledger === true });
+  const built = buildOwnerUiApi(flags, { situations: options.situations, vision: options.vision ?? null, ledger: options.ledger === true, experience: options.experience === true });
   return {
     state: "on", api: built.api,
     log: {

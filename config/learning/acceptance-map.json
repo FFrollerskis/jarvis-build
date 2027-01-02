@@ -1,9 +1,9 @@
 {
   "schema_version": "1.0.0",
   "rows": [
-    { "id": "DOD-01", "label_no": "Erfaringsintegritet", "kind": "dod", "owner_wp": "WP-CI1b", "co_wps": ["WP-CI1a"], "gate": "G09", "test_ref": null, "status": "OPEN", "evidence_ref": null, "note_no": null },
-    { "id": "DOD-02", "label_no": "Unnlatelse med kjent tidsgrense", "kind": "dod", "owner_wp": "WP-CI1b", "co_wps": ["WP-CI1a"], "gate": "G09", "test_ref": null, "status": "OPEN", "evidence_ref": null, "note_no": null },
-    { "id": "DOD-03", "label_no": "Korrigering i samme økt", "kind": "dod", "owner_wp": "WP-CI1b", "co_wps": ["WP-CI1a", "WP-CI7"], "gate": "G09", "test_ref": null, "status": "OPEN", "evidence_ref": null, "note_no": "Effekten på senere gjenfinning krever live gjenbruk (CI-7), som er eier-styrt og kommer sist." },
+    { "id": "DOD-01", "label_no": "Erfaringsintegritet", "kind": "dod", "owner_wp": "WP-CI1b", "co_wps": ["WP-CI1a"], "gate": "G09", "test_ref": "apps/api/test/wpci1b-experience-flow.test.ts", "status": "OPEN", "evidence_ref": null, "note_no": null },
+    { "id": "DOD-02", "label_no": "Unnlatelse med kjent tidsgrense", "kind": "dod", "owner_wp": "WP-CI1b", "co_wps": ["WP-CI1a"], "gate": "G09", "test_ref": "apps/api/test/wpci1b-experience-flow.test.ts", "status": "OPEN", "evidence_ref": null, "note_no": null },
+    { "id": "DOD-03", "label_no": "Korrigering i samme økt", "kind": "dod", "owner_wp": "WP-CI1b", "co_wps": ["WP-CI1a", "WP-CI7"], "gate": "G09", "test_ref": "apps/api/test/wpci1b-experience-flow.test.ts", "status": "OPEN", "evidence_ref": null, "note_no": "Samtale-rettelse og effekt på gjenbruk er ikke bygget; de krever live gjenbruk (CI-7), eier-styrt og sist." },
     { "id": "DOD-04", "label_no": "Menneskelig kunnskapsoverføring", "kind": "dod", "owner_wp": "WP-CI2", "co_wps": [], "gate": "G09", "test_ref": null, "status": "OPEN", "evidence_ref": null, "note_no": null },
     { "id": "DOD-05", "label_no": "Konflikt uten stille overskriving", "kind": "dod", "owner_wp": "WP-CI2", "co_wps": [], "gate": "G09", "test_ref": null, "status": "OPEN", "evidence_ref": null, "note_no": null },
     { "id": "DOD-06", "label_no": "Evneregisteret eier aktivering", "kind": "dod", "owner_wp": "WP-CI3", "co_wps": ["WP-EV18a"], "gate": "G06", "test_ref": null, "status": "OPEN", "evidence_ref": null, "note_no": "CI0-vaktene hindrer ACTIVE-tilstand og skriveflate; negativtesten mot en evneregister-fixtur kommer med CI3." },

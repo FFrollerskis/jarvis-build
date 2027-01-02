@@ -594,7 +594,8 @@ describe("K8: det VIRKELIGE akseptansekartet mot de virkelige porte-, skjerv- og
   it("vakten er koblet til de virkelige dataene (ikke vakuøs): hver av disse endringene i det virkelige kartet feller riktig regel", () => {
     expect(realCodes(real())).toEqual([]);
     const flip = real();
-    row(flip, "DOD-01").status = "PASS";
+    // `test_ref` nulles uttrykkelig: radene får testreferanser etter hvert som eier-WP-ene leverer (WP-CI1b satte DOD-01..03).
+    Object.assign(row(flip, "DOD-01"), { status: "PASS", test_ref: null });
     expect(realCodes(flip)).toEqual(["pass_without_evidence", "pass_without_test_ref"]);
     const noOwner = real();
     row(noOwner, "DOD-02").owner_wp = "";
@@ -625,7 +626,7 @@ describe("K8: det VIRKELIGE akseptansekartet mot de virkelige porte-, skjerv- og
     row(completedOwner, "DOD-07").co_wps = ["WP-PGA"];
     expect(realCodes(completedOwner)).toEqual(["owner_wp_completed"]);
     const passNoTest = real();
-    Object.assign(row(passNoTest, "DOD-01"), { status: "PASS", evidence_ref: evidenceRef() });
+    Object.assign(row(passNoTest, "DOD-01"), { status: "PASS", evidence_ref: evidenceRef(), test_ref: null });
     expect(realCodes(passNoTest)).toContain("pass_without_test_ref");
   });
 

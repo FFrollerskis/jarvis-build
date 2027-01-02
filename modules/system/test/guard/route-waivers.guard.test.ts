@@ -12,8 +12,9 @@ const PINNED = {
   digest: "0c1841cc81cd812579e6ff31d541002c1f3107019d40fce345ef766a401a370e",
   // WP-JX6a: de to identitetsprofil-rutene og WP-JX7a: de to kunnskapshull-rutene (alle UNASSIGNED, ingen skjermflate ennå): 80 -> 84.
   // WP-MCE1: POST /empire/tier og /empire/tier/change (UNASSIGNED; flettet inn etter de over): 84 -> 86.
-  deferred: 86,
-  deferredDigest: "145f6978aa0cf0a8d4f5c1466ecfe98b020bac799e52a48e4af042025c99be6f"
+  // WP-CI1b: de to erfaringsregister-rutene har fått en flate (owner_ui): 86 -> 84.
+  deferred: 84,
+  deferredDigest: "ffda91f4e021e85a4a99ef894ea33e116a43b5fc04de29fa4fcad3f45748eb43"
 };
 
 const register = readConfig<RouteWaiverRegister>("route-waivers.json");

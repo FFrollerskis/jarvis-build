@@ -148,6 +148,21 @@ export function executiveHandler(opts: ExecutiveHandlerOptions) {
           }
         };
         const sensitivityFloor = (): DataSensitivity | undefined => readFloor;
+        // WP-CI1b: har jobben lest strengt innhold, får jobbraden samme boolske merke som resultatets `restricted`, i sjekkpunktet og straks etter verktøykallet - så en jobb som feiler, avbrytes eller forsøkes på
+        // nytt er merket den også (resultatet skrives bare når den lykkes). Kun i strengere retning, intet innhold; kan merket ikke lagres, feiler verktøykallet.
+        let readMarked = ctx.checkpoint?.["restricted"] === true;
+        const markingReads = (screenedTools: ToolExecutor): ToolExecutor => ({
+          execute: async (call, callCtx) => {
+            try {
+              return await screenedTools.execute(call, callCtx);
+            } finally {
+              if (!readMarked && (restrictedData || readFloor === "SECRET_RESTRICTED")) {
+                await ctx.saveCheckpoint({ ...(ctx.checkpoint ?? {}), restricted: true });
+                readMarked = true;
+              }
+            }
+          }
+        });
         let withheldFromCloud = 0;
         const onWithheld = ({ tool, withheld }: { tool: string; withheld: number }): void => {
           withheldFromCloud += withheld;
@@ -157,7 +172,7 @@ export function executiveHandler(opts: ExecutiveHandlerOptions) {
         // løkke som har vært innom en lokal modell blir værende lokal.
         // Det en LOKAL runde leser og som skyen ikke ville fått (samme skjerm) gjør svaret like begrenset som dataene.
         const onLocalRead = (): void => { restrictedData = true; };
-        const defaultLoop = { tools, executor: cloudScreenedExecutor(executor, onWithheld, servedByCloudModel, onLocalRead), localStickiness: true, sensitivityFloor };
+        const defaultLoop = { tools, executor: markingReads(cloudScreenedExecutor(executor, onWithheld, servedByCloudModel, onLocalRead)), localStickiness: true, sensitivityFloor };
         // D-449 (Q-50): skyrute for verktøykjøring kun når ALT dette stemmer - konfigurert rute, delegert fra chat, kontrakten tillater det (trusted kode satte flagget fordi oppgaveteksten og minnerommet
         // ikke er SECRET_RESTRICTED og innholdets opphav er betrodd), og kontraktens sensitivitet er eksplisitt lest og det effektive nivået ikke SECRET_RESTRICTED (forsvar i dybden: helse/økonomi/hemmeligheter går aldri til sky, D-378).
         const toolRoute = opts.toolTurnRoute ?? null;
@@ -196,7 +211,7 @@ export function executiveHandler(opts: ExecutiveHandlerOptions) {
             };
             let toolsExecuted = false;
             // Verktøyresultatene sendes videre til skymodellen: minnetreff merket særlig sensitive holdes tilbake (revisjonsfunn, se cloud-tool-screen.ts).
-            const screened = cloudScreenedExecutor(executor, onWithheld);
+            const screened = markingReads(cloudScreenedExecutor(executor, onWithheld));
             const trackedExecutor: ToolExecutor = {
               execute: async (call, callCtx) => {
                 toolsExecuted = true;
