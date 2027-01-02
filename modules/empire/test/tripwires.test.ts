@@ -678,11 +678,15 @@ describe("K7(c): strukturell vakt - ren pakke uten DB/fil/nettverk, uten nøkkel
   });
 });
 
-describe("K7: DORMANT (WP-MCE1) - registeret (migrasjon 191) og flagget finnes, AV som standard; ingen empire-, grant- eller dashboard-tabell og ingen flere flagg", () => {
+describe("K7: DORMANT (WP-MCE1/MCE2) - tier-registeret (migrasjon 191), empire-/grant-lagringen (migrasjon 192) og flagget finnes, AV som standard; ingen dashboard-, sesjons- eller cache-tabell og ingen flere flagg", () => {
   const outsideEmpire = (file: SourceFile): boolean => !file.path.startsWith("modules/empire/");
   const tableOffenders = (files: readonly SourceFile[]): string[] => files.filter((file) => file.path.endsWith(".sql") && outsideEmpire(file) && EMPIRE_TABLE_PATTERN.test(file.text)).map((file) => file.path);
   const flagOffenders = (files: readonly SourceFile[]): string[] => files.filter((file) => outsideEmpire(file) && EMPIRE_FLAG_PATTERN.test(file.text)).map((file) => file.path);
-  const REGISTER_MIGRATION = "191_entity_security_tiers.sql";
+  /** Lukket: nøyaktig disse migrasjonene nevner Empire-lagring, og oppretter nøyaktig disse tabellene (en ny tabell er en bevisst endring her). */
+  const EMPIRE_MIGRATIONS: Readonly<Record<string, readonly string[]>> = {
+    "191_entity_security_tiers.sql": ["entity_security_tiers", "entity_security_tier_events"],
+    "192_empire_grants.sql": ["empires", "empire_entities", "empire_grants"]
+  };
   /** Lukket liste over filer (utenfor modules/empire) som nevner flagget. */
   const FLAG_FILES: readonly string[] = [
     "apps/api/src/connections-main.ts",
@@ -708,19 +712,22 @@ describe("K7: DORMANT (WP-MCE1) - registeret (migrasjon 191) og flagget finnes, 
     return files.map((name) => ({ name, text: readFileSync(join(directory, name), "utf8") }));
   };
 
-  it("kun migrasjon 191 nevner tier-lagring, og den oppretter nøyaktig registeret og hendelsene (ingen empires/empire_entities/empire_grants)", () => {
-    const offenders = migrations().filter((m) => EMPIRE_TABLE_PATTERN.test(m.text));
-    expect(offenders.map((m) => m.name)).toEqual([REGISTER_MIGRATION]);
-    const text = (offenders[0] as { text: string }).text;
-    expect([...text.matchAll(/CREATE TABLE\s+(\w+)/g)].map((m) => m[1])).toEqual(["entity_security_tiers", "entity_security_tier_events"]);
-    expect(text).not.toMatch(/\b(empires|empire_entities|empire_grants|empire_sessions)\b/i);
+  it("kun migrasjon 191 og 192 nevner Empire-lagring, og hver oppretter nøyaktig sine tabeller (ingen empire_sessions, dashboard eller cache)", () => {
+    const offenders = migrations().filter((m) => EMPIRE_TABLE_PATTERN.test(m.text)).sort((a, b) => (a.name < b.name ? -1 : 1));
+    expect(offenders.map((m) => m.name)).toEqual(Object.keys(EMPIRE_MIGRATIONS));
+    for (const m of offenders) {
+      expect([...m.text.matchAll(/CREATE TABLE\s+(\w+)/g)].map((match) => match[1]), m.name).toEqual(EMPIRE_MIGRATIONS[m.name]);
+      expect(m.text, m.name).not.toMatch(/\bempire_(sessions?|dashboards?|caches?|aggregates?)\b/i);
+    }
+    // 191 er tier-registeret alene: ingen sammensetning eller grant der.
+    expect((offenders[0] as { text: string }).text).not.toMatch(/\b(empires|empire_entities|empire_grants)\b/i);
   });
 
   it("B-L5: ingen andre SQL-filer i NOEN skannet katalog (migrasjoner, ops, infra, moduler) nevner empire-tabeller eller tier-lagring", () => {
     const sql = repoFiles.filter((file) => file.path.endsWith(".sql"));
     expect(sql.filter((file) => file.path.startsWith("modules/core/src/db/migrations/")).length).toBeGreaterThan(100);
     expect(sql.filter((file) => !file.path.startsWith("modules/core/src/db/migrations/")).length).toBeGreaterThanOrEqual(3);
-    expect(tableOffenders(repoFiles)).toEqual([`modules/core/src/db/migrations/${REGISTER_MIGRATION}`]);
+    expect(tableOffenders(repoFiles).sort()).toEqual(Object.keys(EMPIRE_MIGRATIONS).map((name) => `modules/core/src/db/migrations/${name}`));
   });
 
   it("flagget nevnes kun i den lukkede listen, ingen flere JARVIS_EMPIRE_*-flagg finnes, og bare den strenge parseren leser det", () => {

@@ -410,6 +410,15 @@ uten at det er gjort, eller (4) en DPIA-henvisning peker på en fil som ikke fin
 - **Eksterne mottakere:** Ingen. Ingen modellflate og intet verktøy leser eller skriver tabellene; lesevisningen i kontrollsenteret gis aldri til skymodell.
 - **Tabeller:** `entity_security_tier_events`, `entity_security_tiers`
 
+### Eierens empire-sammensetning og engangspostene for navigasjonsbevis (WP-MCE2, migrasjon 192; DORMANT bak `JARVIS_EMPIRE=on`, `NOT VERIFIED`)
+
+- **Formål:** Hvilke av eierens egne virksomheter som inngår i eierens empire, historikken over endringene, og engangsposten for et kortlivet navigasjonsbevis (høyst 5 minutter) som verifiseres og forbrukes. En post gir aldri tilgang til data, verktøy eller sesjoner.
+- **Memory space/tenant:** eierens hjemtenant; FORCE RLS med WITH CHECK, klassifisert ORG_OWNED.
+- **Datakategori:** Virksomhets- og personreferanser (pseudonyme id-er), enhetsnøkkelens SHA-256-avtrykk, sett-avtrykk, nivå, epoker og tider. Ingen fritekst, ingen innhold, ingen hemmeligheter (verken signaturer, tokens eller nøkler lagres).
+- **Retensjon:** Sammensetningen er historikkrader som ingen løp sletter (IDENTITY_SCAFFOLD i erasure-registeret; FK mot `tenants` uten `ON DELETE CASCADE`). Grant-posten slettes sammen med sesjonsgrantet den ble utstedt fra (sletting av samtalen og den faste oppryddingen av utløpte sesjonsgrant).
+- **Eksterne mottakere:** Ingen.
+- **Tabeller:** `empire_entities`, `empire_grants`, `empires`
+
 ### Identitets- og oppdragsprofilen (WP-JX6a, migrasjon 225; DORMANT bak `JARVIS_IDENTITY_PROFILE=on`, `NOT VERIFIED`)
 
 - **Formål:** Eierens egen, versjonerte beskrivelse av hvem Jarvis er (navn, rolle, oppdrag, verdier, arbeidsmåte). Teksten er DATA: ingen policy, tillatelse, ruting, verktøyvalg eller systemprompt leser den. Eneste leser er eierens selvdiagnose, der navn, rolle og oppdrag står merket som eierskrevet tekst.

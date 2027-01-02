@@ -40,7 +40,9 @@ const TIER1_TABLES = [
   // WP-MC6b (HF3 §7, migrasjon 181/182): AI-grensen følger med, ellers ville en restore stille åpne igjen det eieren har nektet (`org_model_policies`, append-only) og miste registerets godkjenninger og underdatabehandlerne (se `isSeededStartRow`).
   "org_model_policies", "model_provider_registry", "subprocessors",
   // WP-MCE1 (migrasjon 191): det lagrede sikkerhetsnivået og den append-only historikken. Uten dem tildeler neste avstemming nivået på nytt fra gulvet, og et nivå eieren har hevet (eller et som aldri skulle senkes automatisk) går stille tapt.
-  "entity_security_tiers", "entity_security_tier_events"
+  "entity_security_tiers", "entity_security_tier_events",
+  // WP-MCE2 (migrasjon 192): eierens empire-sammensetning (historikkradene og epoken). Grant-postene (`empire_grants`) er kortlivede engangsbevis som følger sesjonsgrantene, og tas bevisst ikke med.
+  "empires", "empire_entities"
 ];
 
 /**
