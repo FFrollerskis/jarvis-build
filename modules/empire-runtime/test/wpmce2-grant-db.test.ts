@@ -6,7 +6,7 @@ import { empireGrantSigningBytes } from "@jarvis/empire";
 import { createEmpireService, applyOwnerTierChange, readTierView, type EmpireGrant, type NavigateOutcome } from "../src/index.ts";
 import { TEST_CATALOG, addMember, registerConnection, seedBusiness, setLifecycle, startTierDb, type TierDb } from "./support/db.ts";
 import { newDeviceKeys, seedSession } from "./support/empire-fixtures.ts";
-import { auditRows, authorityFor, createWorld, grantRow, limitDevice, type World } from "./support/empire-world.ts";
+import { auditRows, authorityFor, createWorld, grantRow, hookedPool, limitDevice, type World } from "./support/empire-world.ts";
 
 /**
  * WP-MCE2: eierens empire og EmpireGrant mot ekte Postgres (alle migrasjoner, runtime-rollen): sammensetning, utstedelse, navigasjon, hendelsesmatrisen (NESTE navigasjon nektes straks), adversarielle saker
@@ -160,10 +160,49 @@ describe("MCE2 hvem som får", () => {
     expect(await run({ killSwitchActive: () => true })).toBe("kill_switch_active");
     expect(await run({ killSwitchActive: boom })).toBe("kill_switch_active");
     expect(await run({ killSwitchActive: () => Promise.resolve(undefined as unknown as boolean) })).toBe("kill_switch_active");
-    // Porten kan kun STRAMME: sier den «ingen step-up nødvendig», gjelder kravet fra sesjonsgrantet uansett.
+    // Porten kan kun STRAMME: sier den «ingen step-up nødvendig», gjelder kravet fra sesjonsgrantet uansett (kanal OG styrke).
     const voice = await seedSession(db.adminPool, { home: w.home, person: w.owner, device: `${w.device}-v2`, channel: "voice" });
+    const active = await seedSession(db.adminPool, { home: w.home, person: w.owner, device: `${w.device}-a2`, auth: "active" });
     const lax = w.newService({ authority: { ...w.authority, stepUpDenial: () => undefined } });
     expect(reasonOf(await lax.issueGrant(w.callerFor(voice), { entity_ids: [one] }))).toBe("step_up_required");
+    expect(reasonOf(await lax.issueGrant(w.callerFor(active), { entity_ids: [one] }))).toBe("step_up_required");
+  });
+
+  it("eierporten får sesjonsradens kanal og styrke, aldri klientens påstand", async () => {
+    const w = await world("rad");
+    const seen: Array<{ channel: string; auth_strength: string; tenant_id: string }> = [];
+    const service = w.newService({
+      authority: {
+        ...w.authority,
+        isOwner: (identity) => {
+          seen.push({ channel: identity.channel, auth_strength: identity.auth_strength, tenant_id: identity.tenant_id });
+          return w.authority.isOwner(identity);
+        }
+      }
+    });
+    expect((await service.list(w.callerFor(w.session, { channel: "voice", auth_strength: "passive" }))).ok).toBe(true);
+    expect(seen).toEqual([{ channel: "web", auth_strength: "signed", tenant_id: w.home }]);
+  });
+
+  it("et tilbakekalt sesjonsgrant stopper alt: liste, innmelding, fjerning, utstedelse og tilbakekall", async () => {
+    const w = await world("tilbake");
+    const [one] = w.entities as [string];
+    await q("UPDATE session_grants SET revoked_at = now() WHERE grant_id = $1", [w.session.session_grant_id]);
+    const results = [
+      await w.service.list(w.caller),
+      await w.service.addEntity(w.caller, { entity_id: one }),
+      await w.service.removeEntity(w.caller, { entity_id: one }),
+      await w.service.issueGrant(w.caller, { entity_ids: [one] }),
+      await w.service.revokeGrants(w.caller)
+    ];
+    expect(results.map(reasonOf)).toEqual(Array.from({ length: 5 }, () => "session_revoked"));
+  });
+
+  it("en enhet med redusert tillit kan ikke liste, men kan trekke tilbake", async () => {
+    const w = await world("redusert");
+    await limitDevice(db, w.device, w.owner);
+    expect(reasonOf(await w.service.list(w.caller))).toBe("device_not_trusted");
+    expect(await w.service.revokeGrants(w.caller)).toEqual({ ok: true, revoked: 0 });
   });
 
   it("uten hjemmedlemskap nektes eieren, også å liste; en annen eiers sesjon virker aldri i denne tjenesten (A/B)", async () => {
@@ -505,6 +544,63 @@ describe("MCE2 adversarielt", () => {
     const used = await w.issue();
     await w.navigate(used);
     expect(await w.service.revokeGrants(w.caller, { jti: used.jti })).toEqual({ ok: true, revoked: 0 });
+  });
+});
+
+describe("MCE2 kontroller som holder alene", () => {
+  it("empiren tar høyst 64 aktive virksomheter", async () => {
+    const w = await world("full", { join: false });
+    const [one, two] = w.entities as [string, string];
+    expect((await w.service.addEntity(w.caller, { entity_id: one })).ok).toBe(true);
+    const empire = (await q("SELECT empire_id FROM empires WHERE tenant_id = $1", [w.home])).rows[0].empire_id as string;
+    for (let i = 0; i < 63; i += 1) {
+      await q("INSERT INTO empire_entities (entry_id, tenant_id, empire_id, entity_tenant_id, added_by, source) VALUES ($1, $2, $3, $4, $5, 'api')", [`ent_fyll_${w.home}_${i}`, w.home, empire, `t-fyll-${i}`, w.owner]);
+    }
+    expect(reasonOf(await w.service.addEntity(w.caller, { entity_id: two }))).toBe("empire_full");
+    // Allerede innmeldt er fortsatt et ufarlig «ingen endring», også når empiren er full.
+    expect(await w.service.addEntity(w.caller, { entity_id: one })).toMatchObject({ ok: true, changed: false });
+    expect((await w.service.removeEntity(w.caller, { entity_id: one })).ok).toBe(true);
+    expect((await w.service.addEntity(w.caller, { entity_id: two })).ok).toBe(true);
+  });
+
+  it("samtidig innmelding av samme virksomhet gir nøyaktig én rad, og ingen av kallene feiler", async () => {
+    const w = await world("samtidig", { join: false });
+    const [one, two] = w.entities as [string, string];
+    await w.service.addEntity(w.caller, { entity_id: two });
+    for (let round = 0; round < 3; round += 1) {
+      const results = await Promise.all(Array.from({ length: 8 }, () => w.service.addEntity(w.caller, { entity_id: one })));
+      expect(results.map(reasonOf)).toEqual(Array.from({ length: 8 }, () => "ok"));
+      expect(results.filter((r) => r.ok && r.changed)).toHaveLength(1);
+      expect((await q("SELECT count(*)::int AS n FROM empire_entities WHERE tenant_id = $1 AND entity_tenant_id = $2 AND removed_at IS NULL", [w.home, one])).rows[0].n).toBe(1);
+      await w.service.removeEntity(w.caller, { entity_id: one });
+    }
+  });
+
+  it("rotasjonen kontrollerer kalleren på nytt: en nødbrems som slås på mellom forbruk og rotasjon gir verken oversikt eller grant", async () => {
+    const w = await world("rotasjon");
+    const hook = hookedPool(db.appPool, (sql) => sql.includes("SET consumed_at"), () => w.killSwitch.activateDurable("test", w.owner));
+    const service = createEmpireService({ pool: hook.pool, catalog: TEST_CATALOG, authority: w.authority, home_tenant_id: w.home, now: w.now });
+    const issued = await service.issueGrant(w.caller, { entity_ids: w.entities });
+    if (!issued.ok) throw new Error(issued.reason);
+    try {
+      const outcome = await w.navigate(issued.grant, { service });
+      expect(hook.fired()).toBe(true);
+      expect(reasonOf(outcome)).toBe("kill_switch_active");
+      expect((await grantRow(db, issued.grant.jti))?.consumed_at).not.toBeNull();
+      expect((await q("SELECT count(*)::int AS n FROM empire_grants WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(1);
+    } finally {
+      await w.killSwitch.deactivateDurable(w.owner);
+    }
+  });
+
+  it("en enhet som nedgraderes mellom presentatørsjekken og epokelesingen gir ingen grant", async () => {
+    const w = await world("vindu");
+    const hook = hookedPool(db.appPool, (sql) => sql.includes("FROM org_lifecycle_events"), () => limitDevice(db, w.device, w.owner));
+    const service = createEmpireService({ pool: hook.pool, catalog: TEST_CATALOG, authority: w.authority, home_tenant_id: w.home, now: w.now });
+    const outcome = await service.issueGrant(w.caller, { entity_ids: w.entities });
+    expect(hook.fired()).toBe(true);
+    expect(reasonOf(outcome)).toBe("device_revoked");
+    expect((await q("SELECT count(*)::int AS n FROM empire_grants WHERE tenant_id = $1", [w.home])).rows[0].n).toBe(0);
   });
 });
 

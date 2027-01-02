@@ -1,3 +1,4 @@
+import type pg from "pg";
 import { empirePossessionSigningBytes } from "@jarvis/empire";
 import type { IdentityContext } from "@jarvis/contracts";
 import { KillSwitch, resolveAuthorityMode } from "../../../policy/src/index.ts";
@@ -97,6 +98,33 @@ export async function createWorld(db: TierDb, label: string, options: { entities
     }
   }
   return world;
+}
+
+/** En pool som kjører `action` ÉN gang, rett før den første spørringen `matches` treffer: for å prøve vinduet mellom to kontroller. `fired()` sier om kroken ble truffet. */
+export function hookedPool(pool: pg.Pool, matches: (sql: string) => boolean, action: () => Promise<void>): { pool: pg.Pool; fired: () => boolean } {
+  let fired = false;
+  const bound = (target: object, value: unknown): unknown => (typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value);
+  const hooked = new Proxy(pool, {
+    get(target, prop) {
+      if (prop !== "connect") return bound(target, (target as unknown as Record<string | symbol, unknown>)[prop]);
+      return async () => {
+        const client = await target.connect();
+        return new Proxy(client, {
+          get(inner, name) {
+            if (name !== "query") return bound(inner, (inner as unknown as Record<string | symbol, unknown>)[name]);
+            return async (...args: unknown[]) => {
+              if (!fired && matches(String(args[0]))) {
+                fired = true;
+                await action();
+              }
+              return (inner as unknown as { query: (...a: unknown[]) => Promise<unknown> }).query(...args);
+            };
+          }
+        });
+      };
+    }
+  });
+  return { pool: hooked, fired: () => fired };
 }
 
 /** Reduserer enhetens tillit slik tjenestestien gjør (databasevakten krever tillatelsen). */
